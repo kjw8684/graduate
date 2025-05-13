@@ -3,6 +3,7 @@
 import os
 import feedparser
 import requests
+import json
 from bs4 import BeautifulSoup
 from pymongo import MongoClient
 from dotenv import load_dotenv
@@ -27,26 +28,29 @@ def fetch_full_content(article_link):
         if response.status_code == 200:
             soup = BeautifulSoup(response.content, "html.parser")
 
-            # 뉴스 본문이 포함된 태그를 찾습니다.
-            # `div` 태그의 ID 또는 클래스 이름을 기반으로 본문을 가져옵니다.
-            content_div = soup.find("div", class_="detail")  # `detail` 클래스가 본문을 포함
+            # <script> 태그에서 JSON 데이터 추출
+            script_tag = soup.find("script", id="contentJsonData")
+            if script_tag:
+                raw_data = script_tag.string.strip()  # 데이터 추출
+                # "BODY" 키의 값만 추출
+                try:
+                    body_start = raw_data.find('"BODY":"') + len('"BODY":"')
+                    body_end = raw_data.find('",', body_start)
+                    if body_start == -1 or body_end == -1:
+                        raise ValueError("BODY 데이터를 찾을 수 없습니다.")
 
-            # 본문이 없으면 다른 선택자를 시도합니다.
-            if not content_div:
-                content_div = soup.find("div", id="articleBody")  # ID 기반 선택자
-
-            # 본문이 여전히 없으면 디버깅을 위해 HTML 출력
-            if content_div:
-                return content_div.get_text(strip=True)
+                    # "BODY" 값 추출 및 전처리
+                    body_text = raw_data[body_start:body_end]
+                    body_text = body_text.replace("\\n", "\n").replace("\\\"", "\"").strip()
+                    return body_text
+                except ValueError as ve:
+                    print(f"⚠️ 데이터 전처리 오류: {ve}")
             else:
-                print(f"⚠️ 본문을 찾을 수 없습니다: {article_link}")
-                print("HTML 구조를 확인하세요:")
-                print(soup.prettify())  # 디버깅용 HTML 출력
+                print(f"⚠️ <script id='contentJsonData'> 태그를 찾을 수 없습니다: {article_link}")
         else:
-            print(f"⚠️ 요청 실패: 상태 코드 {response.status_code} - {article_link}")
+            print(f"⚠️ 요청 실패: {response.status_code}")
     except Exception as e:
-        print(f"⚠️ 크롤링 중 예외 발생: {e} - {article_link}")
-    return None
+        print(f"⚠️ 오류 발생: {e}")
 
 def fetch_rss_feed_and_crawl(rss_url):
     """RSS 피드에서 데이터를 가져오고, 링크를 크롤링하여 summary에 저장합니다."""
@@ -87,7 +91,7 @@ def process_rss_feed(rss_url):
 if __name__ == "__main__":
     # 처리할 RSS 피드 URL 목록
     rss_urls = [
-        "https://www.yonhapnewstv.co.kr/browse/feed/",  # 연합뉴스TV
+        "https://www.yna.co.kr/rss/news.xml",  # 연합뉴스TV
         "https://rss.joins.com/joins_news_list.xml",  # 중앙일보
         "https://www.mk.co.kr/rss/", # 매일경제
         "https://www.chosun.com/arc/outboundfeed/rss/?outputType=xml",  # 조선일보
