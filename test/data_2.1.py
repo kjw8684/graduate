@@ -41,7 +41,14 @@ def fetch_full_content(article_link):
 
                     # "BODY" 값 추출 및 전처리
                     body_text = raw_data[body_start:body_end]
-                    body_text = body_text.replace("\\n", "\n").replace("\\\"", "\"").strip()
+                    body_text = (
+                        body_text.replace("\\n", "\n")
+                        .replace("&apos;", "'")        # HTML 엔티티 복원
+                        .replace("&quot;", "\"")       # HTML 엔티티 복원
+                        .replace("\\u2026", "…")       # 유니코드 문자 복원
+                        .replace("\\\"", "\"")
+                        .strip()
+                    )
                     return body_text
                 except ValueError as ve:
                     print(f"⚠️ 데이터 전처리 오류: {ve}")
