@@ -79,11 +79,20 @@ def save_to_mongodb(articles):
     """MongoDB에 데이터를 저장합니다."""
     try:
         if articles:
-            collection.insert_many(articles)
-            print(f"{len(articles)}개의 기사가 저장되었습니다.")
-            print("저장된 기사 제목:")
+            new_articles = []
             for article in articles:
-                print(f"- {article['title']}")
+                # 중복 확인: 'link' 필드를 기준으로 중복 여부 확인
+                if not collection.find_one({"link": article["link"]}):
+                    new_articles.append(article)
+
+            if new_articles:
+                collection.insert_many(new_articles)
+                print(f"{len(new_articles)}개의 새로운 기사가 저장되었습니다.")
+                print("저장된 기사 제목:")
+                for article in new_articles:
+                    print(f"- {article['title']}")
+            else:
+                print("저장할 새로운 기사가 없습니다.")
         else:
             print("저장할 기사가 없습니다.")
     except Exception as e:
