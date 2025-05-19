@@ -1,9 +1,5 @@
 import os
 from pymongo import MongoClient
-from dotenv import load_dotenv
-
-# 환경 변수 로드
-load_dotenv()
 
 # MongoDB 연결 설정
 MONGO_URI = os.getenv("MONGO_URI", "mongodb://localhost:27017/")
