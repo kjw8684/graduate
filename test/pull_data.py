@@ -15,17 +15,16 @@ def search_articles_by_keyword(keyword):
     """본문 내용에 특정 단어가 포함된 데이터를 검색하고 날짜순으로 출력"""
     try:
         # 본문 내용에 검색어가 포함된 데이터 검색
-        results = collection.find({"summary": {"$regex": keyword, "$options": "i"}})
+        results = collection.find({"content": {"$regex": keyword, "$options": "i"}})
+        return results
 
-        # 결과 출력
-        for article in results:
-            print(f"날짜: {article.get('published')}")
-            print(f"본문: {article.get('summary')}")
-            print("-" * 50)
     except Exception as e:
         print(f"⚠️ 데이터 검색 중 예외 발생: {e}")
+        return None
 
-# 함수 호출 예시
 if __name__ == "__main__":
-    search_keyword = input("검색할 단어를 입력하세요: ")
-    search_articles_by_keyword(search_keyword)
+    search = input("검색할 키워드를 입력하세요: ")
+    result = search_articles_by_keyword(search);
+    for article in result:
+        print(article)
+        print("===================================")
