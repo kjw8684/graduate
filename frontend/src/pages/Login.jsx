@@ -7,7 +7,7 @@ export default function Login() {
   const navigate = useNavigate();
 
   const handleLogin = () => {
-  console.log("✅ 로그인 시도됨");
+  console.log("로그인 시도됨");
   if (email && password) {
     localStorage.setItem("isLoggedIn", "true");
     window.location.href = "/home"; //강제 새로고침 + 페이지 이동
