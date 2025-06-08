@@ -10,12 +10,19 @@ export default function SearchBar({ onSearch }) {
     }
   };
 
+  const handleKeyDown =(e) => {
+    if(e.key === "Enter"){
+      handleSubmit();
+    }
+  };
+
   return (
     <div className="flex space-x-2 mt-4">
       <input
         type="text"
         value={keyword}
         onChange={(e) => setKeyword(e.target.value)}
+        onKeyDown={handleKeyDown}
         placeholder="Enter a news topic to summarize..."
         className="flex-1 border rounded px-4 py-2"
       />
