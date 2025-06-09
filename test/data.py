@@ -157,9 +157,6 @@ if __name__ == "__main__":
     # 처리할 RSS 피드 URL 목록
     rss_urls = [
         "https://www.yna.co.kr/rss/news.xml",  # 연합뉴스TV
-        "https://rss.joins.com/joins_news_list.xml",  # 중앙일보
-        "https://www.mk.co.kr/rss/", # 매일경제
-        "https://www.chosun.com/arc/outboundfeed/rss/?outputType=xml",  # 조선일보
     ]
 
     for rss_url in rss_urls:
