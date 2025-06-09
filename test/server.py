@@ -1,4 +1,6 @@
 import os
+import threading
+import time
 from fastapi import FastAPI, HTTPException
 from pymongo import MongoClient
 from dotenv import load_dotenv
@@ -26,7 +28,6 @@ RSS_URLS = [
     "https://www.yna.co.kr/rss/news.xml",  # 연합뉴스TV
 ]
 
-'''
 # 일정 시간마다 데이터를 저장하는 함수
 def periodic_data_fetch(interval=3600):
     """주기적으로 RSS 데이터를 가져와 MongoDB에 저장"""
@@ -40,7 +41,6 @@ def periodic_data_fetch(interval=3600):
 # 백그라운드 스레드로 데이터 저장 작업 실행
 thread = threading.Thread(target=periodic_data_fetch, args=(3600,), daemon=True)
 thread.start()
-'''
 
 @app.get("/search")
 def search_articles(keyword: str, summary_type: int = 0):
