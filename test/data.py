@@ -126,7 +126,6 @@ def fetch_rss_feed_and_crawl(rss_url):
     articles = []
     for entry in feed.entries:
         # MongoDB에 이미 저장된 기사인지 확인
-        print(f"처리 중 기사: {entry.title} ({entry.link})")
         if collection.find_one({"link": entry.link}):
             print(f"이미 저장된 기사: {entry.title}")
             continue
