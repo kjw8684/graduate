@@ -36,11 +36,11 @@ export default function Home() {
       }));
 
       setResults((prev) => [...prev, ...newResult]);
-    setHistory((prev) => [keyword, ...prev.filter((k) => k !== keyword)]);
+      setHistory((prev) => [keyword, ...prev.filter((k) => k !== keyword)]);
     } catch (error) {
       console.error("API 요청 중 오류 발생:", error);
     } finally {
-    setIsLoading(false);
+      setIsLoading(false);
     }
   };
 
