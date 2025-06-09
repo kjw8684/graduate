@@ -15,7 +15,7 @@ def search_articles_by_keyword(keyword):
     """본문 내용에 특정 단어가 포함된 데이터를 검색하고 날짜순으로 출력"""
     try:
         # 본문 내용에 검색어가 포함된 데이터 검색
-        results = collection.find({"content": {"$regex": keyword, "$options": "i"}})
+        results = collection.find({"summary": {"$regex": keyword, "$options": "i"}})
         return results
 
     except Exception as e:
