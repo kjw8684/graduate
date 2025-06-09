@@ -4,8 +4,6 @@ import os
 import feedparser
 import requests
 import time
-from collections import defaultdict
-from datetime import datetime
 from dotenv import load_dotenv
 from bs4 import BeautifulSoup
 from pymongo import MongoClient
@@ -67,42 +65,59 @@ GPT_CLIENT = OpenAI(api_key=os.getenv("OPENAI_API_KEY"))
 LAST_REQUEST_TIME = 0  # 마지막 요청 시간
 REQUEST_INTERVAL = 1  # 요청 간격(초 단위)
 
-def summary_articles_by_chatgpt(data, size=-1):
+def summary_articles_by_chatgpt(data):
     global LAST_REQUEST_TIME
     try:
-        # 요청 간격 확인
         current_time = time.time()
         if current_time - LAST_REQUEST_TIME < REQUEST_INTERVAL:
             wait_time = REQUEST_INTERVAL - (current_time - LAST_REQUEST_TIME)
             print(f"요청 간격을 유지하기 위해 {wait_time:.2f}초 대기 중...")
             time.sleep(wait_time)
 
-        # 프롬프트 생성
         prompt = (
-            f"{'그냥 요약해줘' if size == -1 else f'{size}줄로 요약해줘'}. "
-            f"내용: {data}"
+            f"다음 뉴스 기사 본문을 요약해줘. 결과는 아래와 같은 형식으로 출력해.\n"
+            f"- 전체 요약:\n"
+            f"- 3줄 요약:\n"
+            f"- 1줄 요약:\n"
+            f"본문: {data}"
         )
 
-        # API 호출
         response = GPT_CLIENT.chat.completions.create(
             model="gpt-3.5-turbo",
             temperature=0,
             messages=[
-                {"role": "system", "content": "너는 한국어 뉴스 기사를 요약하는 AI야. 본문에 있는 내용만 요약하고, 아무런 설명이나 의견도 덧붙이지 마. 요약된 문장만 출력해."},
+                {
+                    "role": "system",
+                    "content": "너는 한국어 뉴스 기사를 요약하는 AI야. 본문 내용만 요약하고, 어떤 설명도 덧붙이지 마. 요청한 형식으로만 출력해.",
+                },
                 {"role": "user", "content": prompt}
             ]
         )
 
-        # 요청 시간 업데이트
         LAST_REQUEST_TIME = time.time()
+        result = response.choices[0].message.content.strip()
 
-        # 결과 반환
-        print(f"요약 내용: {response.choices[0].message.content}")
-        return response.choices[0].message.content
+        # 요약 결과 파싱
+        lines = result.split("\n")
+        summary, summary3, summary1 = "", "", ""
+        for line in lines:
+            if line.startswith("- 전체 요약:"):
+                summary = line.replace("- 전체 요약:", "").strip()
+            elif line.startswith("- 3줄 요약:"):
+                summary3 = line.replace("- 3줄 요약:", "").strip()
+            elif line.startswith("- 1줄 요약:"):
+                summary1 = line.replace("- 1줄 요약:", "").strip()
+
+        print("요약 완료")
+        return {
+            "summary": summary,
+            "summary3": summary3,
+            "summary1": summary1,
+        }
 
     except Exception as e:
         print(f"⚠️ 예외 발생: {e}")
-        return None
+        return {"summary": None, "summary3": None, "summary1": None}
 
 
 def fetch_rss_feed_and_crawl(rss_url):
@@ -117,9 +132,9 @@ def fetch_rss_feed_and_crawl(rss_url):
             "title": entry.title,
             "link": entry.link,
             "published": entry.published if "published" in entry else None,
-            "summary": start_summury if start_summury else None,
-            "summary3": summary_articles_by_chatgpt(start_summury, size=3) if start_summury else None,
-            "summary1": summary_articles_by_chatgpt(start_summury, size=1) if start_summury else None,
+            "summary": start_summury["summary"] if start_summury else None,
+            "summary3": start_summury["summary3"] if start_summury else None,
+            "summary1": start_summury["summary1"] if start_summury else None,
         }
         articles.append(article)
     return articles
