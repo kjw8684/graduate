@@ -125,6 +125,11 @@ def fetch_rss_feed_and_crawl(rss_url):
     feed = feedparser.parse(rss_url)
     articles = []
     for entry in feed.entries:
+        # MongoDB에 이미 저장된 기사인지 확인
+        if collection.find_one({"link": entry.link}):
+            print(f"이미 저장된 기사: {entry.title}")
+            continue
+
         # RSS에서 가져온 링크를 사용해 본문 데이터를 크롤링
         start_summury = summary_articles_by_chatgpt(fetch_full_content(entry.link))
 
@@ -144,10 +149,6 @@ def save_to_mongodb(articles):
     try:
         if articles:
             new_articles = []
-            for article in articles:
-                # 중복 확인: 'link' 필드를 기준으로 중복 여부 확인
-                if not collection.find_one({"link": article["link"]}):
-                    new_articles.append(article)
 
             if new_articles:
                 collection.insert_many(new_articles)
