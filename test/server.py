@@ -2,6 +2,7 @@ import os
 import threading
 import time
 from fastapi import FastAPI, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
 from pymongo import MongoClient
 from dotenv import load_dotenv
 from pull_data import search_articles_by_keyword
@@ -22,6 +23,14 @@ collection = db[COLLECTION_NAME]
 
 # FastAPI 앱 초기화
 app = FastAPI()
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],  # 모든 도메인에서 접근 허용
+    allow_credentials=True,
+    allow_methods=["*"],  # 모든 HTTP 메서드 허용
+    allow_headers=["*"],  # 모든 헤더 허용
+)
 
 # RSS 피드 URL 목록
 RSS_URLS = [
