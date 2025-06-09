@@ -3,7 +3,6 @@
 import os
 import feedparser
 import requests
-import time
 from dotenv import load_dotenv
 from bs4 import BeautifulSoup
 from pymongo import MongoClient
@@ -62,18 +61,8 @@ def fetch_full_content(article_link):
 
 GPT_CLIENT = OpenAI(api_key=os.getenv("OPENAI_API_KEY"))
 
-LAST_REQUEST_TIME = 0  # 마지막 요청 시간
-REQUEST_INTERVAL = 1  # 요청 간격(초 단위)
-
 def summary_articles_by_chatgpt(data):
-    global LAST_REQUEST_TIME
     try:
-        current_time = time.time()
-        if current_time - LAST_REQUEST_TIME < REQUEST_INTERVAL:
-            wait_time = REQUEST_INTERVAL - (current_time - LAST_REQUEST_TIME)
-            print(f"요청 간격을 유지하기 위해 {wait_time:.2f}초 대기 중...")
-            time.sleep(wait_time)
-
         prompt = (
             f"다음 뉴스 기사 본문을 요약해줘. 결과는 아래와 같은 형식으로 출력해.\n"
             f"- 전체 요약:\n"
@@ -94,7 +83,6 @@ def summary_articles_by_chatgpt(data):
             ]
         )
 
-        LAST_REQUEST_TIME = time.time()
         result = response.choices[0].message.content.strip()
 
         # 요약 결과 파싱
