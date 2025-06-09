@@ -67,21 +67,6 @@ def search_articles(keyword: str, summary_type: int = 0):
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"데이터 검색 중 오류 발생: {e}")
 
-def search_articles(keyword: str):
-    """키워드로 MongoDB에서 데이터를 검색"""
-    try:
-        results = search_articles_by_keyword(keyword)
-        articles = []
-        for article in results:
-            articles.append({
-                "title": article.get("title"),
-                "link": article.get("link"),
-                "published": article.get("published"),
-                "summary": article.get("summary"),
-            })
-        return {"articles": articles}
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"데이터 검색 중 오류 발생: {e}")
 
 @app.get("/")
 def root():
