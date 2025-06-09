@@ -12,21 +12,36 @@ export default function Home() {
   const handleSearch = async (keyword) => {
     setIsLoading(true);
 
-    await new Promise((resolve) => setTimeout(resolve, 1000));
+    const encodedKeyword = encodeURIComponent(keyword);
 
-    const mock = {
-      text: `"${keyword}"에 대한 뉴스 요약입니다.\n\n1. 주요 사건 A\n2. 반응 B\n3. 요약 정리`,
-    };
+    try {
+      const response = await fetch(`http://127.0.0.1:8000/search?keyword=${encodedKeyword}&summary_type=0`, {
+        method: "GET",
+      });
 
-    const newResult = {
-      title: keyword,
-      summary: mock.text,
-    };
+      if (!response.ok) {
+        console.error("검색 요청 실패:", response.statusText);
+        throw new Error("API 요청 실패");
+      }
 
-    setResults((prev) => [newResult, ...prev]);
+      const mock = await response.json();
+
+      console.log("받은 mock 데이터:", mock);
+
+      // map 함수의 매개변수 이름을 article로 수정
+      const newResult = mock.articles.map((article) => ({
+        title: article.title,
+        summary: article.summary,
+        link: article.link,
+      }));
+
+      setResults((prev) => [...prev, ...newResult]);
     setHistory((prev) => [keyword, ...prev.filter((k) => k !== keyword)]);
-
+    } catch (error) {
+      console.error("API 요청 중 오류 발생:", error);
+    } finally {
     setIsLoading(false);
+    }
   };
 
   return (
