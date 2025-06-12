@@ -118,7 +118,7 @@ def fetch_rss_feed_and_crawl(rss_url):
             print(f"이미 저장된 기사: {entry.title}")
             continue
 
-        # RSS에서 가져온 링크를 사용해 본문 데이터를 크롤링
+        # RSS에서 가져온 링크를 사용해 본문 데이터를 크롤링 후 요약
         start_summury = summary_articles_by_chatgpt(fetch_full_content(entry.link))
 
         article = {
