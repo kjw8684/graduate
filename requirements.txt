@@ -1,6 +1,9 @@
-requests
-pymongo
-fastapi
-uvicorn
-scikit-learn
-transformers
+requests==2.31.0
+pymongo==4.5.0
+fastapi==0.95.2
+uvicorn==0.22.0
+scikit-learn==1.2.2
+transformers==4.33.0
+python-dotenv==1.0.0
+beautifulsoup4==4.12.2
+openai==0.27.8
