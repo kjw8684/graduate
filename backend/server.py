@@ -1,7 +1,9 @@
 import os
 import threading
 import time
-from fastapi import FastAPI, HTTPException
+from urllib.parse import unquote
+from pydantic import BaseModel
+from fastapi import FastAPI, HTTPException, Body
 from fastapi.middleware.cors import CORSMiddleware
 from pymongo import MongoClient
 from dotenv import load_dotenv
@@ -51,21 +53,25 @@ def periodic_data_fetch(interval=3600):
 thread = threading.Thread(target=periodic_data_fetch, args=(3600,), daemon=True)
 thread.start()
 
-@app.get("/search")
-def search_articles(keyword: str, summary_type: int = 0):
-    """키워드로 MongoDB에서 데이터를 검색하고 요약 정도를 선택"""
+class SearchRequest(BaseModel):
+    keyword: str
+    summary_type: int = 0  # 기본값은 0 (기본 요약)
+
+@app.post("/search")
+def search_articles(request : SearchRequest):
+    """키워드로 MongoDB에서 데이터를 검색"""
     try:
-        results = search_articles_by_keyword(keyword)
+        results = search_articles_by_keyword(unquote(request.keyword))
         articles = []
         for article in results:
-            # 사용자가 선택한 요약 정도에 따라 반환할 요약 선택
-            if summary_type == 3:
+            if request.summary_type == 3:
                 summary = article.get("summary3")
-            elif summary_type == 1:
+            elif request.summary_type == 1:
                 summary = article.get("summary1")
             else:  # 기본 요약
                 summary = article.get("summary")
 
+            # 결과를 리스트에 추가
             articles.append({
                 "title": article.get("title"),
                 "link": article.get("link"),

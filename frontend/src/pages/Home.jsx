@@ -15,8 +15,12 @@ export default function Home() {
     const encodedKeyword = encodeURIComponent(keyword);
 
     try {
-      const response = await fetch(`http://127.0.0.1:8000/search?keyword=${encodedKeyword}&summary_type=0`, {
-        method: "GET",
+      const response = await fetch(`http://127.0.0.1:8000/search`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ keyword: encodedKeyword, summary_type : 0}),
       });
 
       if (!response.ok) {
