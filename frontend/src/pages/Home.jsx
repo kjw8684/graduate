@@ -104,7 +104,7 @@ export default function Home() {
         {results.length > 0 && (
           <div className="mt-8 space-y-4">
             {results.map((res, idx) => (
-              <SummaryCard key={idx} title={res.title} summary={res.summary} />
+              <SummaryCard key={idx} title={res.title} summary={res.summary} link={res.link}/>
             ))}
           </div>
         )}
