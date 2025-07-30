@@ -37,9 +37,10 @@ export default function Home() {
         title: article.title,
         summary: article.summary,
         link: article.link,
+        published: article.published,
       }));
 
-      setResults((prev) => [...prev, ...newResult]);
+      setResults(newResult);
       setHistory((prev) => [keyword, ...prev.filter((k) => k !== keyword)]);
     } catch (error) {
       console.error("API 요청 중 오류 발생:", error);
@@ -104,7 +105,7 @@ export default function Home() {
         {results.length > 0 && (
           <div className="mt-8 space-y-4">
             {results.map((res, idx) => (
-              <SummaryCard key={idx} title={res.title} summary={res.summary} link={res.link}/>
+              <SummaryCard key={idx} title={res.title} summary={res.summary} link={res.link} published={res.published}/>
             ))}
           </div>
         )}
