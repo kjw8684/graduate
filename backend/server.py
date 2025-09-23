@@ -3,12 +3,19 @@ import threading
 import time
 from urllib.parse import unquote
 from pydantic import BaseModel
-from fastapi import FastAPI, HTTPException, Body
+from fastapi import FastAPI, HTTPException, Body, Depends, Header
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from pymongo import MongoClient
 from dotenv import load_dotenv
-from pull_data import search_articles_by_keyword
+from pull_data import search_articles_by_keyword, search_articles_by_vector, search_articles_by_mcp
 from data import process_rss_feed
+from auth import (
+    create_user, authenticate_user, create_access_token, verify_token,
+    save_search_history, get_search_history, get_user_by_email,
+    update_last_viewed_index, get_last_viewed_index
+)
+from typing import Optional
 
 # 환경 변수 로드
 load_dotenv()
@@ -26,6 +33,9 @@ collection = db[COLLECTION_NAME]
 # FastAPI 앱 초기화
 app = FastAPI()
 
+# HTTP Bearer 스키마 초기화
+security = HTTPBearer()
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],  # 모든 도메인에서 접근 허용
@@ -39,29 +49,130 @@ RSS_URLS = [
     "https://www.yna.co.kr/rss/news.xml",  # 연합뉴스TV
 ]
 
-# 일정 시간마다 데이터를 저장하는 함수
-def periodic_data_fetch(interval=3600):
-    """주기적으로 RSS 데이터를 가져와 MongoDB에 저장"""
-    while True:
-        print("RSS 데이터를 가져오는 중...")
-        for rss_url in RSS_URLS:
-            process_rss_feed(rss_url)
-        print("RSS 데이터 저장 완료.")
-        time.sleep(interval)
-
-# 백그라운드 스레드로 데이터 저장 작업 실행
-thread = threading.Thread(target=periodic_data_fetch, args=(3600,), daemon=True)
-thread.start()
-
 class SearchRequest(BaseModel):
     keyword: str
     summary_type: int = 0  # 기본값은 0 (기본 요약)
+    search_type: str = "text"  # text 또는 vector
+
+class UserRegister(BaseModel):
+    email: str
+    password: str
+    name: str
+
+class UserLogin(BaseModel):
+    email: str
+    password: str
+
+# 토큰 검증 의존성
+def get_current_user(authorization: Optional[str] = Header(None)):
+    if not authorization:
+        return None
+    
+    try:
+        # Bearer 토큰에서 실제 토큰 추출
+        token = authorization.replace("Bearer ", "")
+        email = verify_token(token)
+        if email:
+            return get_user_by_email(email)
+    except Exception as e:
+        print(f"토큰 검증 오류: {e}")
+    
+    return None
+
+@app.post("/register")
+def register_user(user_data: UserRegister):
+    """사용자 회원가입"""
+    try:
+        if create_user(user_data.email, user_data.password, user_data.name):
+            return {"message": "회원가입이 성공적으로 완료되었습니다."}
+        else:
+            raise HTTPException(status_code=400, detail="이미 존재하는 이메일입니다.")
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"회원가입 중 오류 발생: {e}")
+
+@app.post("/login")
+def login_user(user_data: UserLogin):
+    """사용자 로그인"""
+    try:
+        user = authenticate_user(user_data.email, user_data.password)
+        if user:
+            token = create_access_token(data={"sub": user["email"]})
+            return {
+                "access_token": token,
+                "token_type": "bearer",
+                "user": {
+                    "email": user["email"],
+                    "name": user["name"]
+                }
+            }
+        else:
+            raise HTTPException(status_code=401, detail="이메일 또는 비밀번호가 올바르지 않습니다.")
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"로그인 중 오류 발생: {e}")
+
+@app.get("/user/history")
+def get_user_search_history(current_user=Depends(get_current_user)):
+    """사용자 검색 기록 조회"""
+    if not current_user:
+        raise HTTPException(status_code=401, detail="로그인이 필요합니다.")
+    
+    try:
+        history = get_search_history(current_user["email"])
+        # MongoDB ObjectId를 문자열로 변환
+        for item in history:
+            item["_id"] = str(item["_id"])
+        return {"history": history}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"검색 기록 조회 중 오류 발생: {e}")
+
+@app.get("/user/last-viewed/{keyword}")
+def get_last_viewed_position(keyword: str, current_user=Depends(get_current_user)):
+    """특정 키워드에 대한 마지막으로 본 위치 조회"""
+    if not current_user:
+        raise HTTPException(status_code=401, detail="로그인이 필요합니다.")
+    
+    try:
+        from urllib.parse import unquote
+        decoded_keyword = unquote(keyword)
+        last_index = get_last_viewed_index(current_user["email"], decoded_keyword)
+        return {"last_viewed_index": last_index}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"마지막 조회 위치 조회 중 오류 발생: {e}")
+
+@app.post("/user/update-viewed")
+def update_viewed_position(request: dict, current_user=Depends(get_current_user)):
+    """마지막으로 본 기사 위치 업데이트"""
+    if not current_user:
+        raise HTTPException(status_code=401, detail="로그인이 필요합니다.")
+    
+    try:
+        keyword = request.get("keyword")
+        index = request.get("index", 0)
+        
+        if not keyword:
+            raise HTTPException(status_code=400, detail="키워드가 필요합니다.")
+        
+        update_last_viewed_index(current_user["email"], keyword, index)
+        return {"message": "마지막 조회 위치가 업데이트되었습니다."}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"마지막 조회 위치 업데이트 중 오류 발생: {e}")
 
 @app.post("/search")
-def search_articles(request : SearchRequest):
+def search_articles(request: SearchRequest, current_user=Depends(get_current_user)):
     """키워드로 MongoDB에서 데이터를 검색"""
     try:
-        results = search_articles_by_keyword(unquote(request.keyword))
+        decoded_keyword = unquote(request.keyword)
+        
+        # 검색 수행
+        if request.search_type == "mcp":
+            # MCP 검색: 평문을 이해해서 검색
+            results = search_articles_by_mcp(decoded_keyword)
+        else:
+            # 의미기반 검색 (기존 벡터 검색)
+            results = search_articles_by_vector(decoded_keyword)
+        
         articles = []
         for article in results:
             if request.summary_type == 3:
@@ -78,7 +189,18 @@ def search_articles(request : SearchRequest):
                 "published": article.get("published"),
                 "summary": summary,
             })
-        return {"articles": articles}
+        
+        # 마지막으로 본 위치 조회
+        last_viewed_index = 0
+        if current_user:
+            last_viewed_index = get_last_viewed_index(current_user["email"], decoded_keyword)
+            # 검색 기록 저장
+            save_search_history(current_user["email"], decoded_keyword, len(articles), last_viewed_index)
+        
+        return {
+            "articles": articles,
+            "last_viewed_index": last_viewed_index
+        }
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"데이터 검색 중 오류 발생: {e}")
 
@@ -87,3 +209,10 @@ def search_articles(request : SearchRequest):
 def root():
     """기본 엔드포인트"""
     return {"message": "FastAPI 서버가 실행 중입니다."}
+
+if __name__ == "__main__":
+    import uvicorn
+    from mcp_client import mcp_client
+    
+    # 서버 시작
+    uvicorn.run("server:app", host="0.0.0.0", port=8000, reload=True)
