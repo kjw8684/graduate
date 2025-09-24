@@ -7,20 +7,15 @@ export default function Home() {
   const [history, setHistory] = useState([]);
   const [isLoading, setIsLoading] = useState(false);
   const [summaryType, setSummaryType] = useState(0);
-  const [searchType, setSearchType] = useState("text");
+  const [searchType, setSearchType] = useState("vector");
   const [user, setUser] = useState(null);
   const [currentKeyword, setCurrentKeyword] = useState("");
   const [lastViewedIndex, setLastViewedIndex] = useState(0);
-  
+
   const cardRefs = useRef([]);
   const timelineContainerRef = useRef(null);
 
   const categories = ["정치", "스포츠", "연예", "경제", "사회", "KO"];
-  const summaryOptions = [
-    { value: 0, label: "기본 요약" },
-    { value: 1, label: "간단 요약" },
-    { value: 3, label: "상세 요약" }
-  ];
 
   useEffect(() => {
     // 사용자 정보 로드
@@ -78,6 +73,12 @@ export default function Home() {
   };
 
   const loadSearchHistory = async () => {
+    // 토큰이 없으면 검색 기록을 로드하지 않음
+    const token = localStorage.getItem("access_token");
+    if (!token) {
+      return;
+    }
+
     try {
       const response = await fetch("http://127.0.0.1:8000/user/history", {
         method: "GET",
@@ -100,7 +101,7 @@ export default function Home() {
   const handleSearch = async (keyword) => {
     setIsLoading(true);
     setCurrentKeyword(keyword);
-    
+
     const encodedKeyword = encodeURIComponent(keyword);
 
     try {
@@ -110,8 +111,8 @@ export default function Home() {
           "Content-Type": "application/json",
           ...getAuthHeaders()
         },
-        body: JSON.stringify({ 
-          keyword: encodedKeyword, 
+        body: JSON.stringify({
+          keyword: encodedKeyword,
           summary_type: summaryType,
           search_type: searchType
         }),
@@ -133,10 +134,10 @@ export default function Home() {
 
       setResults(newResult);
       setLastViewedIndex(data.last_viewed_index || 0);
-      
+
       // 카드 참조 배열 초기화
       cardRefs.current = [];
-      
+
       // 검색 기록 새로고침 (로그인된 사용자만)
       if (user) {
         loadSearchHistory();
@@ -169,7 +170,7 @@ export default function Home() {
             </div>
           )}
         </div>
-        
+
         <h2 className="font-bold text-lg mb-4 text-gray-800">📜 검색 기록</h2>
         <ul className="text-sm space-y-2 text-gray-700">
           {history.length === 0 && <li className="text-gray-400">검색 내역 없음</li>}
@@ -189,37 +190,7 @@ export default function Home() {
       <main className="flex-1 p-8 overflow-y-auto bg-gray-50">
         {/* 상단 컨트롤 패널 */}
         <div className="mb-6 space-y-4">
-          {/* 검색 옵션 */}
-          <div className="flex flex-wrap gap-4 bg-white p-4 rounded-lg shadow-sm">
-            {/* 요약 정도 선택 */}
-            <div className="flex items-center space-x-2">
-              <label className="text-sm font-medium text-gray-700">요약 정도:</label>
-              <select
-                value={summaryType}
-                onChange={(e) => setSummaryType(parseInt(e.target.value))}
-                className="px-3 py-1 text-sm border rounded focus:outline-none focus:ring focus:border-blue-300"
-              >
-                {summaryOptions.map((option) => (
-                  <option key={option.value} value={option.value}>
-                    {option.label}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            {/* 검색 타입 선택 */}
-            <div className="flex items-center space-x-2">
-              <label className="text-sm font-medium text-gray-700">검색 방식:</label>
-              <select
-                value={searchType}
-                onChange={(e) => setSearchType(e.target.value)}
-                className="px-3 py-1 text-sm border rounded focus:outline-none focus:ring focus:border-blue-300"
-              >
-                <option value="text">의미 기반 검색</option>
-                <option value="mcp">MCP 검색</option>
-              </select>
-            </div>
-          </div>
+          {/* 검색 옵션들은 SearchBar에 통합됨 */}
         </div>
 
         {/* 카테고리 탭 */}
@@ -239,11 +210,17 @@ export default function Home() {
         <h1 className="text-2xl font-bold mb-6 text-gray-800">
           {searchType === "mcp" ? "MCP 기반 뉴스 검색" : "의미 기반 뉴스 검색"}
         </h1>
-        <SearchBar onSearch={handleSearch} searchType={searchType} />
+        <SearchBar
+          onSearch={handleSearch}
+          searchType={searchType}
+          onSearchTypeChange={setSearchType}
+          summaryType={summaryType}
+          onSummaryTypeChange={setSummaryType}
+        />
 
         {/* 로딩 중 메시지 */}
         {isLoading && (
-          <div className="text-center text-blue-600 font-medium mt-8 animate-pulse">
+          <div className="text-center text-purple-600 font-medium mt-8 animate-pulse">
             {searchType === "mcp" ? "MCP가 평문을 이해해서 관련 뉴스를 찾는 중입니다..." : "AI가 관련 뉴스를 찾는 중입니다..."}
           </div>
         )}
@@ -270,25 +247,25 @@ export default function Home() {
                 시간순으로 정렬된 뉴스 타임라인
               </div>
             </div>
-            
+
             <div className="relative">
               {results.map((res, idx) => (
-                <SummaryCard 
-                  key={idx} 
-                  title={res.title} 
-                  summary={res.summary} 
-                  link={res.link} 
+                <SummaryCard
+                  key={idx}
+                  title={res.title}
+                  summary={res.summary}
+                  link={res.link}
                   published={res.published}
                   index={idx}
                 />
               ))}
-              
+
               {/* 타임라인 끝 마커 */}
               <div className="absolute left-6 bottom-0 w-4 h-4 bg-gray-300 rounded-full border-2 border-white"></div>
             </div>
           </div>
         )}
-        
+
         {/* 로그아웃 버튼 */}
         <button
           onClick={handleLogout}

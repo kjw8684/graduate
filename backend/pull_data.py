@@ -25,7 +25,10 @@ collection = db[COLLECTION_NAME]
 # Sentence Transformer 모델 로드 (전역 변수로 한 번만 로드)
 if VECTOR_SEARCH_AVAILABLE:
     try:
+        # 진행률 표시줄 비활성화를 위해 환경변수 설정
+        os.environ['TOKENIZERS_PARALLELISM'] = 'false'
         model = SentenceTransformer('paraphrase-multilingual-MiniLM-L12-v2')
+        model.show_progress_bar = False  # 진행률 표시줄 비활성화
         print("✅ SentenceTransformer 모델 로드 완료")
     except Exception as e:
         print(f"⚠️ SentenceTransformer 모델 로드 실패: {e}")
@@ -45,122 +48,88 @@ def search_articles_by_keyword(keyword):
         print(f"⚠️ 데이터 검색 중 예외 발생: {e}")
         return None
 
-def search_articles_by_vector(query, top_k=20):
-    """벡터 유사도 기반으로 기사를 검색 (의미기반 검색)"""
+def search_articles_by_vector(query, limit=50):
+    """
+    벡터 기반 의미 검색
+    """
+    if not VECTOR_SEARCH_AVAILABLE:
+        print("⚠️ 벡터 검색 모듈이 로드되지 않았습니다. 키워드 검색을 사용합니다.")
+        return search_articles_by_keyword(query, limit)
+    
     try:
-        if not VECTOR_SEARCH_AVAILABLE or model is None:
-            print("⚠️ 벡터 검색이 사용 불가능합니다. 기본 텍스트 검색으로 대체합니다.")
-            return search_articles_by_keyword(query)
+        print(f"🔍 벡터 검색 시작: '{query}'")
         
-        # 쿼리를 벡터로 변환
-        query_vector = model.encode([query])
+        # 쿼리를 벡터로 변환 (진행률 표시줄 비활성화)
+        query_embedding = model.encode([query], show_progress_bar=False)
         
-        # 모든 기사를 가져와서 유사도 계산
-        articles = list(collection.find({}))
+        # 모든 기사를 조회
+        articles = list(collection.find())
         
         if not articles:
+            print("⚠️ 데이터베이스에 기사가 없습니다.")
             return []
         
-        similarities = []
-        valid_articles = []
+        # 기사들의 벡터 생성
+        article_texts = []
+        article_data = []
         
         for article in articles:
-            try:
-                # 제목과 요약을 합친 텍스트로 벡터 생성
-                text = f"{article.get('title', '')} {article.get('summary', '')}"
-                if text.strip():
-                    article_vector = model.encode([text])
-                    similarity = cosine_similarity(query_vector, article_vector)[0][0]
-                    similarities.append(similarity)
-                    valid_articles.append(article)
-            except Exception as e:
-                print(f"기사 벡터화 오류: {e}")
-                continue
+            text = f"{article.get('title', '')} {article.get('summary', '')}"
+            article_texts.append(text)
+            article_data.append(article)
         
-        if not similarities:
-            return []
+        # 기사들을 벡터로 변환 (진행률 표시줄 비활성화)
+        article_embeddings = model.encode(article_texts, show_progress_bar=False)
         
-        # 관련성 있는 기사들만 필터링 (적절한 유사도 기준)
-        threshold = 0.4  # 0.5에서 0.4로 하향 조정 (더 많은 관련 기사 포함)
-        filtered_articles = []
+        # 코사인 유사도 계산
+        similarities = cosine_similarity(query_embedding, article_embeddings)[0]
         
-        for i, similarity in enumerate(similarities):
-            if similarity > threshold:
-                article = valid_articles[i]
-                article['similarity_score'] = similarity  # 유사도 점수 저장 (디버깅용)
-                filtered_articles.append(article)
+        # 유사도가 높은 순으로 정렬
+        similar_indices = np.argsort(similarities)[::-1]
         
-        # 필터링된 기사들을 시간순으로 정렬 (최신순)
-        filtered_articles.sort(key=lambda x: x.get('published', ''), reverse=True)
+        # 상위 결과 반환
+        results = []
+        for idx in similar_indices[:limit]:
+            if similarities[idx] > 0.1:  # 최소 유사도 threshold
+                article = article_data[idx].copy()
+                article['similarity_score'] = float(similarities[idx])
+                # ObjectId를 문자열로 변환
+                if '_id' in article:
+                    article['_id'] = str(article['_id'])
+                results.append(article)
         
-        return filtered_articles
-
+        print(f"✅ 벡터 검색 완료: {len(results)}개 유사한 기사 발견")
+        return results
+        
     except Exception as e:
-        print(f"⚠️ 벡터 검색 중 예외 발생: {e}")
-        # 벡터 검색 실패 시 기본 텍스트 검색으로 대체
-        return search_articles_by_keyword(query)
+        print(f"⚠️ 벡터 검색 중 오류 발생: {e}")
+        # 벡터 검색 실패 시 키워드 검색으로 대체
+        return search_articles_by_keyword(query, limit)
 
-def search_articles_by_mcp(query):
-    """MCP 기반으로 평문을 이해해서 기사를 검색"""
+def search_articles_by_real_mcp(query: str):
+    """
+    진짜 MCP (Model Context Protocol)를 사용한 검색
+    Claude Desktop과 MCP 서버를 통해 DB에 직접 접근
+    """
     try:
-        print(f"🔍 MCP 검색 시작: '{query}' 평문을 분석 중...")
+        print(f"🤖 진짜 MCP 검색 시작: '{query}'")
         
-        # MCP 클라이언트로 평문 이해
-        from mcp_client import understand_search_query
-        understanding_result = understand_search_query(query)
+        # 진짜 MCP 클라이언트 import
+        from real_mcp_client import search_articles_by_mcp_sync
         
-        print(f"� MCP 분석 결과: {understanding_result}")
+        # MCP 프로토콜을 통한 검색 실행
+        results = search_articles_by_mcp_sync(query)
         
-        # 추출된 키워드들로 검색
-        search_keywords = understanding_result.get("suggested_search_terms", [])
-        detected_categories = understanding_result.get("detected_categories", [])
-        search_intent = understanding_result.get("search_intent", "general")
+        print(f"✅ 진짜 MCP 검색 완료: {len(results)}개 결과")
+        return results
         
-        all_results = []
-        
-        if search_keywords:
-            # 추출된 키워드들로 검색
-            for keyword in search_keywords:
-                print(f"🔎 키워드 '{keyword}'로 검색 중...")
-                keyword_results = list(search_articles_by_keyword(keyword))
-                all_results.extend(keyword_results)
-            
-            # 카테고리별 추가 검색
-            for category in detected_categories:
-                print(f"📂 카테고리 '{category}'로 추가 검색 중...")
-                category_results = list(search_articles_by_keyword(category))
-                all_results.extend(category_results)
-        else:
-            # 키워드 추출 실패 시 원본 쿼리로 벡터 검색
-            print("⚠️ 키워드 추출 실패, 벡터 검색으로 대체")
-            all_results = list(search_articles_by_vector(query))
-        
-        # 중복 제거 (link 기준)
-        unique_results = []
-        seen_links = set()
-        
-        for article in all_results:
-            link = article.get('link', '')
-            if link and link not in seen_links:
-                seen_links.add(link)
-                unique_results.append(article)
-        
-        # 검색 의도에 따른 정렬
-        if search_intent == "recent":
-            # 최신순 강화
-            unique_results.sort(key=lambda x: x.get('published', ''), reverse=True)
-        elif search_intent == "detailed":
-            # 긴 요약 우선 (상세 정보)
-            unique_results.sort(key=lambda x: len(x.get('summary', '')), reverse=True)
-        else:
-            # 기본: 시간순 정렬
-            unique_results.sort(key=lambda x: x.get('published', ''), reverse=True)
-        
-        print(f"✅ MCP 검색 완료: {len(unique_results)}개 고유 기사 발견")
-        return unique_results
+    except ImportError as e:
+        print(f"⚠️ 진짜 MCP 클라이언트 로드 실패: {e}")
+        # MCP 실패 시 벡터 검색으로 대체
+        return search_articles_by_vector(query)
         
     except Exception as e:
-        print(f"⚠️ MCP 검색 중 예외 발생: {e}")
+        print(f"⚠️ 진짜 MCP 검색 중 예외 발생: {e}")
         # MCP 검색 실패 시 벡터 검색으로 대체
         return search_articles_by_vector(query)
 

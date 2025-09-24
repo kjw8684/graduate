@@ -8,7 +8,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from pymongo import MongoClient
 from dotenv import load_dotenv
-from pull_data import search_articles_by_keyword, search_articles_by_vector, search_articles_by_mcp
+from pull_data import search_articles_by_keyword, search_articles_by_vector, search_articles_by_real_mcp
 from data import process_rss_feed
 from auth import (
     create_user, authenticate_user, create_access_token, verify_token,
@@ -167,8 +167,8 @@ def search_articles(request: SearchRequest, current_user=Depends(get_current_use
         
         # 검색 수행
         if request.search_type == "mcp":
-            # MCP 검색: 평문을 이해해서 검색
-            results = search_articles_by_mcp(decoded_keyword)
+            # 진짜 MCP 검색: Claude Desktop MCP 프로토콜 사용
+            results = search_articles_by_real_mcp(decoded_keyword)
         else:
             # 의미기반 검색 (기존 벡터 검색)
             results = search_articles_by_vector(decoded_keyword)
@@ -205,6 +205,50 @@ def search_articles(request: SearchRequest, current_user=Depends(get_current_use
         raise HTTPException(status_code=500, detail=f"데이터 검색 중 오류 발생: {e}")
 
 
+@app.get("/api/check-mcp-connection")
+async def check_mcp_connection():
+    """진짜 MCP 서버 연결 상태 확인 (인증 불필요)"""
+    try:
+        # 진짜 MCP 클라이언트 상태 확인
+        from real_mcp_client import is_mcp_server_available, get_mcp_server_status
+        
+        if is_mcp_server_available():
+            # 실제 MCP 서버 테스트
+            from real_mcp_client import mcp_client
+            
+            try:
+                # MCP 서버 시작 테스트
+                success = await mcp_client.start_mcp_server()
+                if success:
+                    status = get_mcp_server_status()
+                    return {
+                        "available": True,
+                        "message": "진짜 MCP 서버 연결 성공",
+                        "status": status
+                    }
+                else:
+                    return {
+                        "available": False,
+                        "message": "MCP 서버 시작 실패"
+                    }
+            except Exception as test_error:
+                return {
+                    "available": False,
+                    "message": f"MCP 서버 테스트 실패: {test_error}"
+                }
+        else:
+            return {
+                "available": False,
+                "message": "MCP 서버 파일을 찾을 수 없습니다"
+            }
+    
+    except Exception as e:
+        print(f"MCP 연결 확인 중 오류: {e}")
+        return {
+            "available": False,
+            "message": f"MCP 서버 연결 확인 중 오류: {e}"
+        }
+
 @app.get("/")
 def root():
     """기본 엔드포인트"""
@@ -212,7 +256,7 @@ def root():
 
 if __name__ == "__main__":
     import uvicorn
-    from mcp_client import mcp_client
+    from real_mcp_client import mcp_client
     
     # 서버 시작
     uvicorn.run("server:app", host="0.0.0.0", port=8000, reload=True)
