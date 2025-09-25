@@ -9,7 +9,19 @@ import logging
 import subprocess
 import tempfile
 import os
+import sys
 from typing import Dict, List, Any, Optional
+
+# 현재 디렉토리를 sys.path에 추가
+current_dir = os.path.dirname(os.path.abspath(__file__))
+sys.path.append(current_dir)
+
+from claude_client import (
+    expand_keywords_with_claude,
+    infer_category_with_claude,
+    extract_time_condition_with_claude,
+    analyze_intent_with_claude
+)
 
 # 로깅 설정
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
@@ -27,6 +39,70 @@ class RealMCPClient:
         )
         self.process = None
         self.request_id = 0
+        self._connected = False
+
+    def is_connected(self) -> bool:
+        """MCP 서버 연결 상태 확인"""
+        return self._connected
+
+    def _fallback_analyze_intent(self, query: str) -> dict:
+        """폴백 의도 분석"""
+        query_lower = query.lower()
+        
+        # 의도별 키워드 매핑
+        intent_patterns = {
+            'recent': ['최근', '최신', '새로운', '오늘', '어제', '지금'],
+            'detailed': ['자세한', '상세한', '분석', '심층', '구체적인', '왜', '어떻게'],
+            'summary': ['요약', '간단한', '개요', '핵심', '정리'],
+            'general': ['뉴스', '소식', '기사', '정보']
+        }
+        
+        intent_scores = {}
+        for intent, patterns in intent_patterns.items():
+            score = sum(1 for pattern in patterns if pattern in query_lower)
+            if score > 0:
+                intent_scores[intent] = score
+        
+        if intent_scores:
+            best_intent = max(intent_scores.items(), key=lambda x: x[1])
+            intent = best_intent[0]
+            confidence = min(best_intent[1] / 2.0, 1.0)
+        else:
+            intent = "general"
+            confidence = 0.5
+        
+        return {
+            "intent": intent,
+            "confidence": confidence
+        }
+
+    def _run_tool_sync(self, tool_name: str, arguments: dict) -> dict:
+        """동기적으로 MCP 서버 도구 실행"""
+        try:
+            # MCP 서버에 직접 요청
+            cmd = [
+                'python3', self.mcp_server_path,
+                '--tool', tool_name,
+                '--args', json.dumps(arguments)
+            ]
+            
+            result = subprocess.run(cmd, capture_output=True, text=True, timeout=10)
+            
+            if result.returncode == 0 and result.stdout:
+                try:
+                    response = json.loads(result.stdout)
+                    self._connected = True
+                    return response
+                except json.JSONDecodeError:
+                    logger.warning(f"MCP 서버 응답 JSON 파싱 실패: {result.stdout}")
+            else:
+                logger.warning(f"MCP 서버 호출 실패: {result.stderr}")
+                
+        except Exception as e:
+            logger.error(f"MCP 서버 호출 중 오류: {e}")
+            
+        self._connected = False
+        return None
 
     def get_next_request_id(self) -> int:
         self.request_id += 1
@@ -82,7 +158,7 @@ class RealMCPClient:
         time_filter = self.extract_time_condition(query)
 
         # 검색 의도 분석
-        intent = self.analyze_intent(query)
+        intent = self.analyze_intent("사용자의 검색 의도를 분석해주세요", query)
 
         return {
             "original_query": query,
@@ -109,7 +185,7 @@ class RealMCPClient:
         time_filter = self.extract_time_condition(query)
 
         # 검색 의도 분석
-        intent = self.analyze_intent(query)
+        intent = self.analyze_intent("사용자의 검색 의도를 분석해주세요", query)
 
         return {
             "original_query": query,
@@ -120,87 +196,107 @@ class RealMCPClient:
             "intent": intent
         }
 
-    async def expand_keywords_with_claude(self, keywords: List[str]) -> List[str]:
-        """Claude를 통해 키워드를 관련 용어로 동적 확장"""
-        if not keywords:
-            return []
-
+    async def expand_keywords_with_claude_async(self, keywords: List[str]) -> List[str]:
+        """Claude를 사용하여 키워드 확장 (비동기)"""
         try:
-            # Claude에게 키워드 확장 요청
-            expansion_prompt = f"""
-다음 키워드들과 관련된 용어들을 찾아주세요. 뉴스 검색에 유용한 관련어, 동의어, 유사어를 제공해주세요.
+            # MCP를 통해 Claude에게 키워드 확장 요청
+            prompt = f"""
+다음 검색 키워드들과 관련된 용어들을 확장해주세요.
+원본 키워드: {', '.join(keywords)}
 
-키워드들: {', '.join(keywords)}
+확장 조건:
+1. 동의어, 유사어, 관련어 포함
+2. 한국어 뉴스 검색에 유용한 용어들
+3. 너무 포괄적이지 않은 구체적인 용어들
+4. 최대 10개까지
 
-다음 형식으로 응답해주세요 (JSON 형태):
-{{
-    "expanded_terms": ["관련어1", "관련어2", "관련어3", ...]
-}}
-
-조건:
-1. 각 키워드당 3-5개의 관련어 제공
-2. 한국어와 영어 모두 포함
-3. 뉴스에서 자주 사용되는 용어 우선
-4. 너무 일반적인 단어는 제외
+다음 형식으로 응답해주세요:
+["확장어1", "확장어2", "확장어3", ...]
 """
 
-            # MCP를 통해 Claude에게 요청
             result = await self.call_tool("expand_keywords", {
-                "prompt": expansion_prompt,
+                "prompt": prompt,
                 "keywords": keywords
             })
 
             if result and "expanded_terms" in result:
-                logger.info(f"Claude 키워드 확장 성공: {len(result['expanded_terms'])}개")
-                return result["expanded_terms"]
-            else:
-                # Claude 요청 실패시 fallback
-                logger.warning("Claude 키워드 확장 실패, fallback 사용")
-                return self.expand_keywords_fallback(keywords)
+                expanded = result["expanded_terms"]
+                if isinstance(expanded, list) and len(expanded) > 0:
+                    logger.info(f"Claude 키워드 확장 성공: {expanded}")
+                    return expanded
 
         except Exception as e:
             logger.error(f"Claude 키워드 확장 중 오류: {e}")
-            # 오류 발생시 fallback 사용
-            return self.expand_keywords_fallback(keywords)
+
+        # 실패 시 빈 리스트 반환 (하드코딩된 확장 제거)
+        logger.warning("Claude 키워드 확장 실패, fallback으로 빈 관련어 반환")
+        return []
+
+    def expand_keywords_with_claude(self, keywords: List[str]) -> List[str]:
+        """Claude를 사용하여 키워드 확장 (동기 래퍼) - 간소화 버전"""
+        # 현재는 Claude 연동 문제로 인해 빈 리스트 반환
+        # TODO: Claude 연결이 안정화되면 실제 확장 로직 활성화
+        return []
 
     def expand_keywords_fallback(self, keywords: List[str]) -> List[str]:
         """키워드 확장 fallback (Claude 실패시 빈 리스트 반환)"""
-        logger.warning("Claude 키워드 확장 실패, fallback으로 빈 관련어 반환")
         return []  # Claude 실패시 관련어 없이 원본 키워드만 사용
 
     def expand_keywords(self, keywords: List[str]) -> List[str]:
-        """키워드 확장 (동기 버전 - 기존 호환성)"""
-        return self.expand_keywords_fallback(keywords)
+        """키워드 확장 (실제 Claude 사용)"""
+        try:
+            logger.info(f"실제 Claude 키워드 확장 시도: {keywords}")
+            
+            # 실제 Claude API 호출
+            expanded = expand_keywords_with_claude(keywords)
+            
+            if expanded:
+                logger.info(f"Claude 키워드 확장 성공: {keywords} -> {expanded}")
+                return expanded
+            else:
+                logger.warning("Claude 키워드 확장 결과가 없어 폴백 사용")
+                return self.expand_keywords_fallback(keywords)
+                
+        except Exception as e:
+            logger.error(f"Claude 키워드 확장 실패: {e}, fallback 사용")
+            return self.expand_keywords_fallback(keywords)
 
-    def infer_category(self, query: str, keywords: List[str]) -> Optional[str]:
-        """쿼리에서 뉴스 카테고리 추론 (Claude 기반)"""
+    async def infer_category_async(self, query: str, keywords: List[str]) -> Optional[str]:
+        """카테고리 추론 (Claude 기반) - 비동기"""
         try:
             # MCP를 통해 Claude에게 카테고리 추론 요청
             prompt = f"""
-다음 검색 쿼리와 키워드들을 분석하여 뉴스 카테고리를 추론해주세요.
+다음 검색 쿼리와 키워드를 분석하여 뉴스 카테고리를 추론해주세요.
 
 검색 쿼리: {query}
-키워드들: {', '.join(keywords)}
+추출된 키워드: {', '.join(keywords)}
 
-가능한 카테고리: 정치, 경제, 사회, 국제, 기술, 스포츠, 연예
+가능한 카테고리:
+- 정치 (politics)
+- 경제/재정 (economy) 
+- 사회 (society)
+- 국제 (international)
+- 문화/연예 (culture)
+- 스포츠 (sports)
+- IT/과학 (technology)
+- 건강/의료 (health)
 
 다음 형식으로 응답해주세요 (JSON 형태):
 {{
-    "category": "추론된_카테고리" or null,
+    "category": "추론된_카테고리",
     "confidence": 0.0-1.0
 }}
 
 조건:
-1. 명확하게 판단되는 경우에만 카테고리 반환
-2. 애매한 경우 null 반환
-3. confidence가 0.7 이상인 경우에만 반환
+1. confidence가 0.7 이상인 경우에만 카테고리 반환
+2. 확신이 없으면 null 반환
 """
 
-            result = asyncio.run(self.call_tool("infer_category", {
+            result = await self.call_tool("infer_category", {
                 "prompt": prompt,
                 "query": query,
                 "keywords": keywords
-            }))
+            })
 
             if result and isinstance(result, dict):
                 category = result.get("category")
@@ -217,7 +313,88 @@ class RealMCPClient:
         logger.warning("카테고리 추론 실패 - 일반 검색으로 진행")
         return None
 
+    def infer_category(self, query: str, keywords: List[str]) -> Optional[str]:
+        """카테고리 추론 (실제 Claude 사용)"""
+        try:
+            logger.info(f"실제 Claude 카테고리 추론 시도: {query}, 키워드: {keywords}")
+            
+            # 실제 Claude API 호출
+            category = infer_category_with_claude(query, keywords)
+            
+            if category:
+                logger.info(f"Claude 카테고리 추론 성공: {query} -> {category}")
+                return category
+            else:
+                logger.warning("Claude 카테고리 추론 결과가 없음")
+                return None
+                
+        except Exception as e:
+            logger.error(f"Claude 카테고리 추론 실패: {e}")
+            return None
+
+    async def extract_time_condition_async(self, query: str) -> Optional[str]:
+        """시간 조건 추출 (Claude 기반) - 비동기"""
+        try:
+            # MCP를 통해 Claude에게 시간 조건 추출 요청
+            prompt = f"""
+다음 검색 쿼리에서 시간/날짜 조건을 추출해주세요.
+
+검색 쿼리: {query}
+
+추출할 시간 조건들:
+- 오늘, 어제, 이번 주, 지난주, 이번 달, 지난달
+- 최근 N일, N주, N개월
+- 구체적인 날짜
+- 기간 (from~to)
+
+다음 형식으로 응답해주세요 (JSON 형태):
+{{
+    "time_condition": "추출된_시간_조건",
+    "confidence": 0.0-1.0
+}}
+
+조건:
+1. confidence가 0.7 이상인 경우에만 시간 조건 반환
+2. 시간 관련 표현이 없으면 null 반환
+"""
+
+            result = await self.call_tool("extract_time", {
+                "prompt": prompt,
+                "query": query
+            })
+
+            if result and isinstance(result, dict):
+                time_condition = result.get("time_condition")
+                confidence = result.get("confidence", 0.0)
+
+                if time_condition and confidence >= 0.7:
+                    logger.info(f"Claude 시간 조건 추출 성공: {time_condition} (신뢰도: {confidence})")
+                    return time_condition
+
+        except Exception as e:
+            logger.warning(f"Claude 시간 조건 추출 실패: {e}")
+
+        # 실패 시 None 반환 (하드코딩된 fallback 제거)
+        return None
+
     def extract_time_condition(self, query: str) -> Optional[str]:
+        """시간 조건 추출 (실제 Claude 사용)"""
+        try:
+            logger.info(f"실제 Claude 시간 조건 추출 시도: {query}")
+            
+            # 실제 Claude API 호출
+            time_condition = extract_time_condition_with_claude(query)
+            
+            if time_condition:
+                logger.info(f"Claude 시간 조건 추출 성공: {query} -> {time_condition}")
+                return time_condition
+            else:
+                logger.info("Claude 시간 조건 없음")
+                return None
+                
+        except Exception as e:
+            logger.error(f"Claude 시간 조건 추출 실패: {e}")
+            return None
         """시간 조건 추출 (Claude 기반)"""
         try:
             # MCP를 통해 Claude에게 시간 조건 추론 요청
@@ -265,8 +442,8 @@ class RealMCPClient:
         # 실패 시 None 반환 (하드코딩된 fallback 제거)
         return None
 
-    def analyze_intent(self, query: str) -> str:
-        """검색 의도 분석 (Claude 기반)"""
+    async def analyze_intent_async(self, query: str) -> str:
+        """검색 의도 분석 (Claude 기반) - 비동기"""
         try:
             # MCP를 통해 Claude에게 의도 분석 요청
             prompt = f"""
@@ -293,10 +470,10 @@ class RealMCPClient:
 2. 그 외에는 general 반환
 """
 
-            result = asyncio.run(self.call_tool("analyze_intent", {
+            result = await self.call_tool("analyze_intent", {
                 "prompt": prompt,
                 "query": query
-            }))
+            })
 
             if result and isinstance(result, dict):
                 intent = result.get("intent", "general")
@@ -312,26 +489,59 @@ class RealMCPClient:
         # 실패 시 일반 검색으로 처리
         return "general"
 
+    def analyze_intent(self, prompt, query):
+        """의도 분석 (실제 Claude 사용)"""
+        try:
+            logger.info(f"실제 Claude 의도 분석 시도: {query}")
+            
+            # 실제 Claude API 호출
+            intent_result = analyze_intent_with_claude(query)
+            
+            if intent_result:
+                logger.info(f"Claude 의도 분석 성공: {intent_result}")
+                return intent_result
+            else:
+                logger.warning("Claude 의도 분석 결과가 없어 폴백 사용")
+                return self._fallback_analyze_intent(query)
+                
+        except Exception as e:
+            logger.error(f"Claude 의도 분석 실패: {e}, 폴백 사용")
+            return self._fallback_analyze_intent(query)
+
     def search_by_keywords(self, collection, keywords: List[str]) -> List[Dict[str, Any]]:
-        """키워드로 검색"""
+        """키워드로 검색 - Python 레벨에서 필터링"""
         if not keywords:
             return []
 
-        search_conditions = []
-        for keyword in keywords:
-            search_conditions.extend([
-                {"title": {"$regex": keyword, "$options": "i"}},
-                {"summary": {"$regex": keyword, "$options": "i"}}
-            ])
+        # 모든 문서를 가져와서 Python에서 필터링 (모든 필드 포함)
+        all_docs = list(collection.find({}, {
+            "title": 1, 
+            "summary": 1, 
+            "summary1": 1, 
+            "summary3": 1,
+            "link": 1, 
+            "published": 1
+        }))
+        matched_docs = []
 
-        results = list(collection.find({"$or": search_conditions}).limit(50))
+        for doc in all_docs:
+            title = doc.get('title', '').lower()
+            summary = doc.get('summary', '').lower()
+            summary3 = doc.get('summary3', '').lower()
+            
+            # 키워드 중 하나라도 제목, 기본요약, 3줄요약에 포함되면 매치
+            for keyword in keywords:
+                keyword_lower = keyword.lower()
+                if keyword_lower in title or keyword_lower in summary or keyword_lower in summary3:
+                    matched_docs.append(doc)
+                    break  # 하나 매치되면 중복 방지를 위해 break
 
         # ObjectId 변환
-        for result in results:
+        for result in matched_docs:
             if '_id' in result:
                 result['_id'] = str(result['_id'])
 
-        return results
+        return matched_docs[:50]  # 최대 50개만 반환
 
     def search_by_category(self, collection, category: str) -> List[Dict[str, Any]]:
         """카테고리로 검색"""
@@ -340,9 +550,9 @@ class RealMCPClient:
 
         results = list(collection.find({
             "$or": [
-                {"category": {"$regex": category, "$options": "i"}},
-                {"title": {"$regex": category, "$options": "i"}},
-                {"summary": {"$regex": category, "$options": "i"}}
+                {"category": {"$regex": f".*{category}.*", "$options": "i"}},
+                {"title": {"$regex": f".*{category}.*", "$options": "i"}},
+                {"summary": {"$regex": f".*{category}.*", "$options": "i"}}
             ]
         }).limit(20))
 
@@ -430,14 +640,25 @@ class RealMCPClient:
             env["MONGO_URI"] = "mongodb://localhost:27017/"
             env["PYTHONPATH"] = "/home/kjw8684/src/graduate/smart-news-project"
 
-            # MCP 서버 프로세스 시작
+            # 기존 프로세스 정리
+            if self.process:
+                try:
+                    self.process.terminate()
+                    await asyncio.sleep(1)  # 프로세스 종료 대기
+                except:
+                    pass
+
+            # MCP 서버 프로세스 시작 (새로운 이벤트 루프에서)
             self.process = await asyncio.create_subprocess_exec(
                 "python3", self.mcp_server_path,
-                stdin=subprocess.PIPE,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
+                stdin=asyncio.subprocess.PIPE,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
                 env=env
             )
+
+            # 서버 준비 대기
+            await asyncio.sleep(2)
 
             # 초기화 요청
             init_request = {
@@ -467,6 +688,13 @@ class RealMCPClient:
 
         except Exception as e:
             logger.error(f"MCP 서버 시작 중 오류: {e}")
+            # 프로세스 정리
+            if self.process:
+                try:
+                    self.process.terminate()
+                    self.process = None
+                except:
+                    pass
             return False
 
     async def send_request(self, request: Dict[str, Any]):
@@ -552,7 +780,7 @@ class RealMCPClient:
         """뉴스 검색 (MCP 도구 사용) - 의미 기반 지능형 검색"""
         try:
             # 1. Claude를 활용한 자연어 분석 및 의도 파악
-            search_analysis = await self.analyze_search_intent_async(query)
+            search_analysis = self.analyze_search_intent(query)  # 동기 버전 사용
             logger.info(f"Claude MCP 분석 결과: {search_analysis}")
 
             # 2. MongoDB 연결

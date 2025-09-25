@@ -74,7 +74,8 @@ def search_articles_by_vector(query, limit=50):
         article_data = []
         
         for article in articles:
-            text = f"{article.get('title', '')} {article.get('summary', '')}"
+            # 검색에는 모든 요약을 포함 (더 나은 매칭을 위해)
+            text = f"{article.get('title', '')} {article.get('summary', '')} {article.get('summary3', '')}"
             article_texts.append(text)
             article_data.append(article)
         

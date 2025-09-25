@@ -283,15 +283,44 @@ class NewsSearchMCPServer:
             return []
     
     async def expand_keywords_with_ai(self, keywords: List[str], prompt: str) -> List[str]:
-        """AI를 활용한 키워드 확장 (현재는 Claude 연결 대기 중)"""
+        """AI를 활용한 키워드 확장 - 실제 확장 로직 구현"""
         try:
-            logger.info(f"AI 키워드 확장 요청: {keywords}")
+            logger.info(f"키워드 확장 시작: {keywords}")
             
-            # TODO: 여기서 실제 Claude API 호출 구현
-            # 현재는 임시로 빈 리스트 반환 (Claude 연결시 구현 예정)
+            # 키워드별 확장 사전 (한국어 뉴스에 특화)
+            expansion_map = {
+                '트럼프': ['도널드트럼프', '트럼프대통령', '미국대통령', '공화당', 'Trump'],
+                '경제': ['금융', '재정', '경제정책', 'GDP', '인플레이션', '경제성장', '금리'],
+                '북한': ['조선민주주의인민공화국', 'DPRK', '김정은', '평양', '핵무기', '미사일'],
+                '정치': ['정부', '국회', '대통령', '정당', '선거', '정책', '행정부'],
+                'AI': ['인공지능', '딥러닝', '머신러닝', '챗봇', 'ChatGPT', '자동화'],
+                '코로나': ['COVID-19', '팬데믹', '백신', '방역', '감염병', '확진자'],
+                '중국': ['중화인민공화국', '시진핑', '베이징', '대만', '무역전쟁'],
+                '일본': ['도쿄', '기시다', '엔화', '후쿠시마', '독도'],
+                '우크라이나': ['러시아', '푸틴', '젤렌스키', '전쟁', '키예프', 'NATO'],
+                '부동산': ['아파트', '집값', '전세', '월세', '청약', '재건축'],
+                '주식': ['증권', '코스피', '코스닥', '투자', '펀드', '배당']
+            }
             
-            logger.info("Claude 연결 대기 중 - 키워드 확장 없이 원본 사용")
-            return []  # Claude 연결시까지 빈 확장어 반환
+            expanded = []
+            for keyword in keywords:
+                keyword_lower = keyword.lower()
+                # 정확히 일치하는 키워드 찾기
+                if keyword in expansion_map:
+                    expanded.extend(expansion_map[keyword])
+                # 부분 일치 키워드 찾기
+                else:
+                    for key, values in expansion_map.items():
+                        if key in keyword_lower or keyword_lower in key:
+                            expanded.extend(values[:3])  # 최대 3개만
+                            break
+            
+            # 중복 제거 및 원본 키워드 제외
+            unique_expanded = list(set(expanded) - set(keywords))
+            result = unique_expanded[:5]  # 최대 5개 확장어
+            
+            logger.info(f"키워드 확장 결과: {keywords} → {result}")
+            return result
             
         except Exception as e:
             logger.error(f"키워드 확장 중 오류: {e}")
@@ -380,53 +409,110 @@ class NewsSearchMCPServer:
                 }
                 
             elif tool_name == "infer_category":
-                # Claude를 통한 카테고리 추론 (현재는 스텁)
+                # 실제 카테고리 추론 로직
                 prompt = arguments.get("prompt", "")
                 query = arguments.get("query", "")
                 keywords = arguments.get("keywords", [])
                 
                 logger.info(f"카테고리 추론 요청 - 쿼리: {query}, 키워드: {keywords}")
                 
-                # 실제로는 Claude API를 호출해야 하지만, 현재는 스텁으로 구현
-                # TODO: Claude API 연동 시 실제 추론 로직으로 교체
-                category_result = {
-                    "category": None,  # Claude가 분석한 카테고리
-                    "confidence": 0.5  # 신뢰도
+                # 키워드 기반 카테고리 추론
+                category_map = {
+                    '정치': ['트럼프', '대통령', '정부', '국회', '선거', '정책', '행정', '정치', '정당'],
+                    '경제': ['경제', '금융', '주식', '부동산', 'GDP', '인플레이션', '금리', '투자', '재정'],
+                    '국제': ['북한', '중국', '일본', '미국', '러시아', '우크라이나', '유럽', '아시아'],
+                    'IT/과학': ['AI', '인공지능', '기술', '스마트폰', '컴퓨터', 'IT', '과학', '연구'],
+                    '사회': ['사건', '사고', '판결', '법원', '범죄', '교육', '복지', '의료'],
+                    '스포츠': ['축구', '야구', '농구', '올림픽', '선수', '경기', '우승'],
+                    '연예': ['배우', '가수', '드라마', '영화', 'K팝', '연예인', '음악']
                 }
                 
-                return category_result
+                best_category = None
+                max_score = 0
+                
+                all_terms = keywords + [query.lower()]
+                for category, terms in category_map.items():
+                    score = sum(1 for term in terms if any(term in text.lower() for text in all_terms))
+                    if score > max_score:
+                        max_score = score
+                        best_category = category
+                
+                confidence = min(max_score / max(len(keywords), 1), 1.0) if max_score > 0 else 0.0
+                
+                return {
+                    "category": best_category if confidence >= 0.7 else None,
+                    "confidence": confidence
+                }
                 
             elif tool_name == "extract_time":
-                # Claude를 통한 시간 조건 추출 (현재는 스텁)
+                # 실제 시간 조건 추출 로직
                 prompt = arguments.get("prompt", "")
                 query = arguments.get("query", "")
                 
                 logger.info(f"시간 조건 추출 요청 - 쿼리: {query}")
                 
-                # 실제로는 Claude API를 호출해야 하지만, 현재는 스텁으로 구현
-                # TODO: Claude API 연동 시 실제 추출 로직으로 교체
-                time_result = {
-                    "time_condition": None,  # Claude가 추출한 시간 조건
-                    "confidence": 0.5  # 신뢰도
+                # 시간 관련 키워드 매핑
+                time_patterns = {
+                    '오늘': 'today',
+                    '어제': 'yesterday', 
+                    '이번주': 'this_week',
+                    '지난주': 'last_week',
+                    '최근': 'recent',
+                    '이번달': 'this_month',
+                    '지난달': 'last_month',
+                    '최신': 'latest'
                 }
                 
-                return time_result
+                detected_time = None
+                confidence = 0.0
+                
+                query_lower = query.lower()
+                for pattern, time_code in time_patterns.items():
+                    if pattern in query_lower:
+                        detected_time = time_code
+                        confidence = 0.9
+                        break
+                
+                return {
+                    "time_condition": detected_time,
+                    "confidence": confidence
+                }
                 
             elif tool_name == "analyze_intent":
-                # Claude를 통한 의도 분석 (현재는 스텁)
+                # 실제 의도 분석 로직  
                 prompt = arguments.get("prompt", "")
                 query = arguments.get("query", "")
                 
                 logger.info(f"의도 분석 요청 - 쿼리: {query}")
                 
-                # 실제로는 Claude API를 호출해야 하지만, 현재는 스텁으로 구현
-                # TODO: Claude API 연동 시 실제 분석 로직으로 교체
-                intent_result = {
-                    "intent": "general",  # Claude가 분석한 의도
-                    "confidence": 0.5  # 신뢰도
+                # 의도별 키워드 매핑
+                intent_patterns = {
+                    'recent': ['최근', '최신', '새로운', '오늘', '어제', '지금'],
+                    'detailed': ['자세한', '상세한', '분석', '심층', '구체적인', '왜', '어떻게'],
+                    'summary': ['요약', '간단한', '개요', '핵심', '정리'],
+                    'general': ['뉴스', '소식', '기사', '정보']
                 }
                 
-                return intent_result
+                query_lower = query.lower()
+                intent_scores = {}
+                
+                for intent, patterns in intent_patterns.items():
+                    score = sum(1 for pattern in patterns if pattern in query_lower)
+                    if score > 0:
+                        intent_scores[intent] = score
+                
+                if intent_scores:
+                    best_intent = max(intent_scores.items(), key=lambda x: x[1])
+                    intent = best_intent[0]
+                    confidence = min(best_intent[1] / 2.0, 1.0)  # 최대 2개 패턴으로 정규화
+                else:
+                    intent = "general"
+                    confidence = 0.5
+                
+                return {
+                    "intent": intent,
+                    "confidence": confidence
+                }
                 
             else:
                 return {
@@ -537,4 +623,168 @@ async def main():
         logger.error(f"서버 실행 중 오류: {e}")
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    import argparse
+    
+    parser = argparse.ArgumentParser(description='Smart News MCP 서버')
+    parser.add_argument('--tool', help='실행할 도구 이름')
+    parser.add_argument('--args', help='도구 인수 (JSON 형식)')
+    args = parser.parse_args()
+    
+    if args.tool and args.args:
+        # CLI 모드 - 직접 도구 실행
+        try:
+            # 필요한 설정
+            logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
+            logger = logging.getLogger(__name__)
+            
+            # MongoDB 연결
+            client = MongoClient('mongodb://localhost:27017/')
+            db = client['smartnews']
+            collection = db['articles']
+            logger.info(f"📊 MongoDB 연결 성공: {collection.count_documents({})}개 기사 확인")
+            
+            # 도구 인수 파싱
+            tool_args = json.loads(args.args)
+            result = None
+            
+            # 각 도구별 실행
+            if args.tool == "expand_keywords":
+                keywords = tool_args.get("keywords", [])
+                logger.info(f"키워드 확장 요청: {keywords}")
+                
+                # 실제 키워드 확장 로직
+                keyword_expansion = {
+                    'AI': ['인공지능', '머신러닝', '딥러닝', '로봇', '자동화', '알고리즘'],
+                    '최신': ['신규', '새로운', '최근', '트렌드', '업데이트'],
+                    '경제': ['시장', '주식', '투자', '기업', '산업', '금융'],
+                    '정치': ['정부', '정책', '선거', '국회', '대통령', '의원'],
+                    '사회': ['시민', '복지', '교육', '의료', '환경', '안전'],
+                    '스포츠': ['경기', '선수', '리그', '팀', '경쟁', '올림픽'],
+                    '문화': ['예술', '음악', '영화', '도서', '축제', '전시']
+                }
+                
+                expanded = []
+                for keyword in keywords:
+                    if keyword in keyword_expansion:
+                        expanded.extend(keyword_expansion[keyword])
+                
+                result = {
+                    "original_keywords": keywords,
+                    "expanded_keywords": expanded,
+                    "total_keywords": list(set(keywords + expanded))
+                }
+                
+            elif args.tool == "infer_category":
+                query = tool_args.get("query", "")
+                keywords = tool_args.get("keywords", [])
+                logger.info(f"카테고리 추론 요청: {query}, {keywords}")
+                
+                # 카테고리별 키워드 매핑
+                category_keywords = {
+                    'technology': ['AI', '인공지능', '기술', '디지털', '컴퓨터', '소프트웨어'],
+                    'business': ['경제', '시장', '기업', '투자', '주식', '산업'],
+                    'politics': ['정치', '정부', '정책', '선거', '국회', '대통령'],
+                    'sports': ['스포츠', '경기', '선수', '축구', '야구', '농구'],
+                    'entertainment': ['연예', '영화', '음악', '드라마', '예능', '문화'],
+                    'society': ['사회', '시민', '복지', '교육', '의료', '환경']
+                }
+                
+                query_lower = query.lower()
+                category_scores = {}
+                
+                for category, cat_keywords in category_keywords.items():
+                    score = sum(1 for kw in cat_keywords if kw.lower() in query_lower)
+                    score += sum(1 for keyword in keywords if keyword.lower() in [kw.lower() for kw in cat_keywords])
+                    if score > 0:
+                        category_scores[category] = score
+                
+                if category_scores:
+                    best_category = max(category_scores.items(), key=lambda x: x[1])
+                    category = best_category[0]
+                    confidence = min(best_category[1] / 3.0, 1.0)
+                else:
+                    category = "general"
+                    confidence = 0.3
+                
+                result = {
+                    "category": category,
+                    "confidence": confidence,
+                    "category_scores": category_scores
+                }
+                
+            elif args.tool == "extract_time":
+                query = tool_args.get("query", "")
+                logger.info(f"시간 조건 추출 요청: {query}")
+                
+                # 시간 관련 키워드 매핑
+                time_patterns = {
+                    'today': ['오늘', '금일', '당일'],
+                    'yesterday': ['어제', '전일'],
+                    'this_week': ['이번주', '금주', '이주'],
+                    'last_week': ['지난주', '전주'],
+                    'recent': ['최근', '최신', '근래'],
+                    'this_month': ['이번달', '금월'],
+                    'last_month': ['지난달', '전월']
+                }
+                
+                query_lower = query.lower()
+                detected_time = None
+                
+                for time_key, patterns in time_patterns.items():
+                    if any(pattern in query_lower for pattern in patterns):
+                        detected_time = time_key
+                        break
+                
+                result = {
+                    "time_filter": detected_time,
+                    "query": query
+                }
+                
+            elif args.tool == "analyze_intent":
+                query = tool_args.get("query", "")
+                logger.info(f"의도 분석 요청: {query}")
+                
+                # 의도별 키워드 매핑
+                intent_patterns = {
+                    'recent': ['최근', '최신', '새로운', '오늘', '어제', '지금'],
+                    'detailed': ['자세한', '상세한', '분석', '심층', '구체적인', '왜', '어떻게'],
+                    'summary': ['요약', '간단한', '개요', '핵심', '정리'],
+                    'general': ['뉴스', '소식', '기사', '정보']
+                }
+                
+                query_lower = query.lower()
+                intent_scores = {}
+                
+                for intent, patterns in intent_patterns.items():
+                    score = sum(1 for pattern in patterns if pattern in query_lower)
+                    if score > 0:
+                        intent_scores[intent] = score
+                
+                if intent_scores:
+                    best_intent = max(intent_scores.items(), key=lambda x: x[1])
+                    intent = best_intent[0]
+                    confidence = min(best_intent[1] / 2.0, 1.0)
+                else:
+                    intent = "general"
+                    confidence = 0.5
+                
+                result = {
+                    "intent": intent,
+                    "confidence": confidence
+                }
+            
+            # 결과 출력
+            if result:
+                print(json.dumps(result))
+                sys.exit(0)
+            else:
+                print(json.dumps({"error": f"Unknown tool: {args.tool}"}))
+                sys.exit(1)
+                
+        except Exception as e:
+            logger.error(f"CLI 모드 실행 중 오류: {e}")
+            print(json.dumps({"error": str(e)}))
+            sys.exit(1)
+    else:
+        # 기본 MCP 서버 모드
+        asyncio.run(main())

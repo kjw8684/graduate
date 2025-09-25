@@ -1,0 +1,409 @@
+#!/usr/bin/python3
+"""
+개인용 MCP 서버: 클라이언트에서 직접 실행되는 뉴스 검색 서버
+- 웹서버 부하 분산: 각 사용자가 개별적으로 실행
+- API 호출로 뉴스 데이터 가져오기
+- 클라이언트 사이드 NLP 처리
+"""
+
+import json
+import sys
+import asyncio
+import re
+import os
+import aiohttp
+import sqlite3
+from datetime import datetime, timedelta
+from typing import Any, Dict, List, Optional
+try:
+    from mcp.server import Server
+    from mcp.server.stdio import stdio_server
+    from mcp.types import Tool, TextContent
+except ImportError:
+    # 대체 import 또는 간단한 구현
+    print("MCP 패키지를 찾을 수 없습니다. 기본 모드로 실행합니다.")
+    Server = None
+
+# MCP 서버 인스턴스 생성
+server = Server("personal-news-search")
+
+# 웹서버 API 설정
+API_BASE_URL = os.getenv("API_BASE_URL", "http://localhost:8000")
+USER_TOKEN = os.getenv("USER_TOKEN", "")  # 사용자 개별 토큰
+
+# 로컬 캐시 DB 설정 (SQLite 사용)
+LOCAL_DB_PATH = os.path.expanduser("~/.smart_news_cache.db")
+
+def init_local_cache():
+    """로컬 캐시 데이터베이스 초기화"""
+    conn = sqlite3.connect(LOCAL_DB_PATH)
+    cursor = conn.cursor()
+
+    # 캐시 테이블 생성
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS search_cache (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            query TEXT NOT NULL,
+            results TEXT NOT NULL,
+            timestamp DATETIME DEFAULT CURRENT_TIMESTAMP,
+            expiry_time DATETIME NOT NULL
+        )
+    """)
+
+    # 사용자 설정 테이블 생성
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS user_preferences (
+            key TEXT PRIMARY KEY,
+            value TEXT NOT NULL
+        )
+    """)
+
+    conn.commit()
+    conn.close()
+
+# 초기화
+init_local_cache()
+
+async def get_from_cache(query: str) -> Optional[Dict[str, Any]]:
+    """로컬 캐시에서 검색 결과 조회"""
+    conn = sqlite3.connect(LOCAL_DB_PATH)
+    cursor = conn.cursor()
+
+    # 만료되지 않은 캐시 조회
+    cursor.execute("""
+        SELECT results FROM search_cache
+        WHERE query = ? AND expiry_time > datetime('now')
+        ORDER BY timestamp DESC LIMIT 1
+    """, (query,))
+
+    result = cursor.fetchone()
+    conn.close()
+
+    if result:
+        return json.loads(result[0])
+    return None
+
+async def save_to_cache(query: str, results: Dict[str, Any], cache_hours: int = 1):
+    """검색 결과를 로컬 캐시에 저장"""
+    conn = sqlite3.connect(LOCAL_DB_PATH)
+    cursor = conn.cursor()
+
+    expiry_time = datetime.now() + timedelta(hours=cache_hours)
+
+    cursor.execute("""
+        INSERT INTO search_cache (query, results, expiry_time)
+        VALUES (?, ?, ?)
+    """, (query, json.dumps(results), expiry_time))
+
+    conn.commit()
+    conn.close()
+
+async def api_search_news(search_info: Dict[str, Any]) -> Dict[str, Any]:
+    """웹서버 API를 통한 뉴스 검색"""
+    try:
+        async with aiohttp.ClientSession() as session:
+            # API 요청 데이터 준비
+            payload = {
+                "keywords": search_info['keywords'],
+                "category": search_info['category'],
+                "time_condition": search_info['time_condition'],
+                "search_intent": search_info['search_intent'],
+                "limit": 10
+            }
+
+            headers = {}
+            if USER_TOKEN:
+                headers["Authorization"] = f"Bearer {USER_TOKEN}"
+
+            # API 호출
+            async with session.post(
+                f"{API_BASE_URL}/api/search",
+                json=payload,
+                headers=headers,
+                timeout=30
+            ) as response:
+                if response.status == 200:
+                    return await response.json()
+                else:
+                    error_text = await response.text()
+                    return {"error": f"API 오류 (상태코드: {response.status}): {error_text}"}
+
+    except aiohttp.ClientTimeout:
+        return {"error": "API 요청 타임아웃 (30초)"}
+    except aiohttp.ClientError as e:
+        return {"error": f"네트워크 오류: {str(e)}"}
+    except Exception as e:
+        return {"error": f"예상치 못한 오류: {str(e)}"}
+
+def extract_search_info(query: str) -> Dict[str, Any]:
+    """평문에서 검색 정보 추출 (간단한 NLP)"""
+    query_lower = query.lower()
+
+    # 키워드 추출 (한국어 + 영어)
+    keywords = []
+    korean_words = re.findall(r'[가-힣]+', query)
+    english_words = re.findall(r'[a-zA-Z]+', query)
+
+    for word in korean_words:
+        if len(word) >= 2:
+            keywords.append(word)
+
+    for word in english_words:
+        if len(word) >= 3:
+            keywords.append(word)
+
+    # 시간 조건 추출
+    time_condition = None
+    if any(word in query_lower for word in ["오늘", "오늘의", "today"]):
+        time_condition = "today"
+    elif any(word in query_lower for word in ["어제", "yesterday"]):
+        time_condition = "yesterday"
+    elif any(word in query_lower for word in ["이번주", "주간", "최근", "recent", "week"]):
+        time_condition = "week"
+    elif any(word in query_lower for word in ["이번달", "월간", "month"]):
+        time_condition = "month"
+
+    # 카테고리 추출
+    categories = {
+        "정치": ["정치", "대통령", "국회", "정부", "선거", "정책", "법안"],
+        "경제": ["경제", "주식", "증시", "금리", "기업", "투자", "부동산", "코스피"],
+        "사회": ["사회", "교육", "복지", "의료", "범죄", "사건", "사고"],
+        "국제": ["국제", "미국", "중국", "일본", "유럽", "외교", "무역", "전쟁"],
+        "기술": ["기술", "IT", "인공지능", "AI", "스마트폰", "컴퓨터", "테크"],
+        "스포츠": ["스포츠", "축구", "야구", "농구", "올림픽", "경기"],
+        "연예": ["연예", "드라마", "영화", "가수", "배우", "K-pop", "예능"]
+    }
+
+    detected_category = None
+    for category, category_words in categories.items():
+        if any(word in query_lower for word in category_words):
+            detected_category = category
+            break
+
+    # 검색 의도 분석
+    search_intent = "general"
+    if any(word in query_lower for word in ["최신", "새로운", "신규", "최근"]):
+        search_intent = "recent"
+    elif any(word in query_lower for word in ["상세", "자세한", "분석", "깊이"]):
+        search_intent = "detailed"
+    elif any(word in query_lower for word in ["요약", "간단", "개요", "핵심"]):
+        search_intent = "summary"
+
+    return {
+        "original_query": query,
+        "keywords": keywords,
+        "time_condition": time_condition,
+        "category": detected_category,
+        "search_intent": search_intent,
+        "suggested_terms": keywords[:5]  # 상위 5개 키워드만
+    }
+
+async def search_news_with_cache(search_info: Dict[str, Any]) -> Dict[str, Any]:
+    """캐시를 활용한 뉴스 검색"""
+    query = search_info['original_query']
+
+    # 1. 로컬 캐시에서 조회
+    cached_result = await get_from_cache(query)
+    if cached_result:
+        cached_result['from_cache'] = True
+        return cached_result
+
+    # 2. API를 통한 검색
+    api_result = await api_search_news(search_info)
+
+    if "error" not in api_result:
+        # 성공한 결과를 캐시에 저장
+        api_result['from_cache'] = False
+        await save_to_cache(query, api_result, cache_hours=1)
+
+    return api_result
+
+def get_user_preferences() -> Dict[str, Any]:
+    """사용자 설정 조회"""
+    conn = sqlite3.connect(LOCAL_DB_PATH)
+    cursor = conn.cursor()
+
+    cursor.execute("SELECT key, value FROM user_preferences")
+    prefs = dict(cursor.fetchall())
+    conn.close()
+
+    return prefs
+
+def set_user_preference(key: str, value: str):
+    """사용자 설정 저장"""
+    conn = sqlite3.connect(LOCAL_DB_PATH)
+    cursor = conn.cursor()
+
+    cursor.execute("""
+        INSERT OR REPLACE INTO user_preferences (key, value)
+        VALUES (?, ?)
+    """, (key, value))
+
+    conn.commit()
+    conn.close()
+
+def build_sql_query(search_info: Dict[str, Any]) -> tuple:
+    """API 요청을 위한 파라미터 구성 (이제는 사용하지 않음)"""
+    # 이 함수는 레거시 - API 요청으로 대체됨
+    pass
+
+def search_news(search_info: Dict[str, Any]) -> Dict[str, Any]:
+    """비동기 래퍼"""
+    return asyncio.create_task(search_news_with_cache(search_info))
+
+# MCP 도구 정의
+@server.list_tools()
+async def list_tools() -> List[Tool]:
+    """사용 가능한 도구 목록 반환"""
+    return [
+        Tool(
+            name="search_news",
+            description="평문으로 뉴스를 검색합니다. 개인용 MCP 서버에서 캐시를 활용해 빠르게 검색합니다.",
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "query": {
+                        "type": "string",
+                        "description": "검색하고 싶은 내용을 자연어로 입력하세요. 예: '최근 코로나 경제 영향', '오늘 정치 뉴스'"
+                    }
+                },
+                "required": ["query"]
+            }
+        ),
+        Tool(
+            name="analyze_query",
+            description="검색 쿼리를 분석하여 어떤 키워드와 조건들이 추출되는지 보여줍니다.",
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "query": {
+                        "type": "string",
+                        "description": "분석할 검색 쿼리"
+                    }
+                },
+                "required": ["query"]
+            }
+        ),
+        Tool(
+            name="clear_cache",
+            description="로컬 검색 캐시를 삭제합니다.",
+            inputSchema={
+                "type": "object",
+                "properties": {},
+                "required": []
+            }
+        ),
+        Tool(
+            name="set_preference",
+            description="개인 설정을 저장합니다.",
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "key": {
+                        "type": "string",
+                        "description": "설정 키 (예: preferred_category, api_timeout)"
+                    },
+                    "value": {
+                        "type": "string",
+                        "description": "설정 값"
+                    }
+                },
+                "required": ["key", "value"]
+            }
+        )
+    ]
+
+@server.call_tool()
+async def call_tool(name: str, arguments: Dict[str, Any]) -> List[TextContent]:
+    """도구 호출 처리"""
+
+    if name == "search_news":
+        query = arguments.get("query", "")
+
+        if not query:
+            return [TextContent(type="text", text="검색어를 입력해주세요.")]
+
+        # 평문 분석
+        search_info = extract_search_info(query)
+
+        # 캐시를 활용한 뉴스 검색
+        results = await search_news_with_cache(search_info)
+
+        if "error" in results:
+            return [TextContent(type="text", text=f"❌ 검색 실패: {results['error']}")]
+
+        # 결과 포맷팅
+        if not results.get('results'):
+            return [TextContent(type="text", text="검색 결과가 없습니다.")]
+
+        cache_status = "🔄 캐시됨" if results.get('from_cache') else "🔍 실시간"
+
+        formatted_results = f"🔍 검색 결과: '{query}' ({cache_status})\n"
+        formatted_results += f"📊 총 {results.get('total_found', len(results['results']))}개의 기사를 찾았습니다.\n\n"
+
+        for i, article in enumerate(results['results'][:5], 1):  # 상위 5개만 표시
+            formatted_results += f"📰 {i}. {article.get('title', '제목 없음')}\n"
+            formatted_results += f"📂 카테고리: {article.get('category', '미분류')}\n"
+            formatted_results += f"📅 날짜: {article.get('published_date', '날짜 없음')}\n"
+            formatted_results += f"📝 요약: {article.get('summary', article.get('content', '내용 없음'))[:200]}...\n"
+            formatted_results += f"� 링크: {article.get('url', '링크 없음')}\n"
+            formatted_results += "-" * 50 + "\n"
+
+        if len(results['results']) > 5:
+            formatted_results += f"\n... 그 외 {len(results['results']) - 5}개 기사 더 있음\n"
+
+        return [TextContent(type="text", text=formatted_results)]
+
+    elif name == "analyze_query":
+        query = arguments.get("query", "")
+
+        if not query:
+            return [TextContent(type="text", text="분석할 쿼리를 입력해주세요.")]
+
+        search_info = extract_search_info(query)
+
+        analysis = f"🔍 쿼리 분석 결과: '{query}'\n\n"
+        analysis += f"🔑 추출된 키워드: {', '.join(search_info['keywords']) if search_info['keywords'] else '없음'}\n"
+        analysis += f"📂 감지된 카테고리: {search_info['category'] or '없음'}\n"
+        analysis += f"⏰ 시간 조건: {search_info['time_condition'] or '없음'}\n"
+        analysis += f"🎯 검색 의도: {search_info['search_intent']}\n"
+        analysis += f"💡 추천 검색어: {', '.join(search_info['suggested_terms']) if search_info['suggested_terms'] else '없음'}\n"
+
+        return [TextContent(type="text", text=analysis)]
+
+    elif name == "clear_cache":
+        try:
+            conn = sqlite3.connect(LOCAL_DB_PATH)
+            cursor = conn.cursor()
+            cursor.execute("DELETE FROM search_cache")
+            deleted_count = cursor.rowcount
+            conn.commit()
+            conn.close()
+
+            return [TextContent(type="text", text=f"🗑️ 캐시가 삭제되었습니다. (삭제된 항목: {deleted_count}개)")]
+        except Exception as e:
+            return [TextContent(type="text", text=f"❌ 캐시 삭제 실패: {str(e)}")]
+
+    elif name == "set_preference":
+        key = arguments.get("key", "")
+        value = arguments.get("value", "")
+
+        if not key or not value:
+            return [TextContent(type="text", text="키와 값을 모두 입력해주세요.")]
+
+        try:
+            set_user_preference(key, value)
+            return [TextContent(type="text", text=f"✅ 설정 저장됨: {key} = {value}")]
+        except Exception as e:
+            return [TextContent(type="text", text=f"❌ 설정 저장 실패: {str(e)}")]
+
+    else:
+        return [TextContent(type="text", text=f"❌ 알 수 없는 도구: {name}")]
+
+async def main():
+    """MCP 서버 실행"""
+    async with stdio_server() as (read_stream, write_stream):
+        await server.run(read_stream, write_stream, server.create_initialization_options())
+
+if __name__ == "__main__":
+    asyncio.run(main())

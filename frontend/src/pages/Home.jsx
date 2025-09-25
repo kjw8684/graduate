@@ -6,7 +6,7 @@ export default function Home() {
   const [results, setResults] = useState([]);
   const [history, setHistory] = useState([]);
   const [isLoading, setIsLoading] = useState(false);
-  const [summaryType, setSummaryType] = useState(0);
+  const [summaryType, setSummaryType] = useState(3);
   const [searchType, setSearchType] = useState("vector");
   const [user, setUser] = useState(null);
   const [currentKeyword, setCurrentKeyword] = useState("");

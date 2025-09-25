@@ -51,7 +51,7 @@ RSS_URLS = [
 
 class SearchRequest(BaseModel):
     keyword: str
-    summary_type: int = 0  # 기본값은 0 (기본 요약)
+    summary_type: int = 3  # 기본값은 3 (3줄 요약 - 가장 상세함)
     search_type: str = "text"  # text 또는 vector
 
 class UserRegister(BaseModel):
