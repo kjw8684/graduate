@@ -60,24 +60,24 @@ def search_articles_by_vector(query, similarity_threshold=0.3, after_date=None):
     if not VECTOR_SEARCH_AVAILABLE:
         print("⚠️ 벡터 검색 모듈이 로드되지 않았습니다. 키워드 검색을 사용합니다.")
         return search_articles_by_keyword(query)
-    
+
     try:
         print(f"🔍 벡터 검색 시작: '{query}'")
-        
+
         # 쿼리를 벡터로 변환 (진행률 표시줄 비활성화)
         query_embedding = model.encode([query], show_progress_bar=False)
         print(f"🔍 쿼리 임베딩 완료")
-        
+
         # 날짜 필터링이 있는 경우 해당 조건으로 조회
         if after_date:
             from email.utils import parsedate_to_datetime
             from datetime import timezone
-            
+
             print(f"🔍 {after_date} 이후 기사만 조회")
             # MongoDB에서 모든 기사 조회 후 날짜 필터링
             all_articles = list(collection.find())
             articles = []
-            
+
             for article in all_articles:
                 published_str = article.get('published', '')
                 if published_str:
@@ -88,11 +88,11 @@ def search_articles_by_vector(query, similarity_threshold=0.3, after_date=None):
                             after_date_with_tz = after_date.replace(tzinfo=timezone.utc)
                         else:
                             after_date_with_tz = after_date
-                        
+
                         # 둘 다 UTC로 변환하여 비교
                         published_date_utc = published_date.astimezone(timezone.utc)
                         after_date_utc = after_date_with_tz.astimezone(timezone.utc)
-                        
+
                         if published_date_utc > after_date_utc:
                             articles.append(article)
                     except:
@@ -101,32 +101,37 @@ def search_articles_by_vector(query, similarity_threshold=0.3, after_date=None):
         else:
             # 모든 기사를 조회
             articles = list(collection.find())
-            
+
         print(f"🔍 데이터베이스에서 {len(articles)}개 기사 조회")
-        
+
         if not articles:
             print("⚠️ 조건에 맞는 기사가 없습니다.")
             return []
-        
-        # 기사들의 벡터 생성
-        article_texts = []
+
+        # 저장된 임베딩만 사용 (임베딩이 없는 기사는 제외)
+        article_embeddings = []
         article_data = []
-        
+
         for article in articles:
-            # 검색에는 모든 요약을 포함 (더 나은 매칭을 위해)
-            text = f"{article.get('title', '')} {article.get('summary', '')} {article.get('summary3', '')}"
-            article_texts.append(text)
-            article_data.append(article)
-        
-        # 기사들을 벡터로 변환 (진행률 표시줄 비활성화)
-        article_embeddings = model.encode(article_texts, show_progress_bar=False)
-        
+            # 저장된 임베딩이 있는 기사만 사용
+            if article.get('embedding'):
+                article_embeddings.append(np.array(article['embedding']))
+                article_data.append(article)
+
+        if not article_embeddings:
+            print("⚠️ 임베딩이 저장된 기사가 없습니다.")
+            return []
+
+        # numpy array로 변환
+        article_embeddings = np.array(article_embeddings)
+        print(f"🔍 {len(article_embeddings)}개 기사의 저장된 임베딩 사용")
+
         # 코사인 유사도 계산
         similarities = cosine_similarity(query_embedding, article_embeddings)[0]
-        
+
         # 유사도가 높은 순으로 정렬
         similar_indices = np.argsort(similarities)[::-1]
-        
+
         # 유사도 기준 이상의 모든 결과 반환
         results = []
         for idx in similar_indices:
@@ -140,7 +145,7 @@ def search_articles_by_vector(query, similarity_threshold=0.3, after_date=None):
             else:
                 # 유사도가 threshold 미만이면 더 이상 확인하지 않음 (정렬되어 있으므로)
                 break
-        
+
         # 시간순으로 정렬 (최신이 위로)
         def parse_date_for_sort(article):
             published_str = article.get('published', '')
@@ -149,57 +154,30 @@ def search_articles_by_vector(query, similarity_threshold=0.3, after_date=None):
             try:
                 from email.utils import parsedate_to_datetime
                 from datetime import datetime, timezone
-                
+
                 # RFC 2822 형식으로 파싱
                 parsed_date = parsedate_to_datetime(published_str)
-                
+
                 # UTC로 변환하여 timestamp 반환 (정확한 정렬을 위해)
                 if parsed_date.tzinfo is None:
                     parsed_date = parsed_date.replace(tzinfo=timezone.utc)
-                
+
                 return parsed_date.timestamp()
             except Exception as e:
                 print(f"⚠️ 날짜 파싱 실패: {published_str} - {e}")
                 return 0  # 파싱 실패 시 가장 오래된 것으로 처리
-        
+
         results.sort(key=parse_date_for_sort, reverse=True)
-        
+
         print(f"✅ 벡터 검색 완료: 유사도 {similarity_threshold} 이상인 {len(results)}개 기사 발견 (시간순 정렬)")
         for i, result in enumerate(results[:3]):  # 상위 3개만 로그 출력
             print(f"   {i+1}. 유사도 {result['similarity_score']:.3f}: {result.get('title', 'N/A')[:50]}... ({result.get('published', 'N/A')})")
         return results
-        
+
     except Exception as e:
         print(f"⚠️ 벡터 검색 중 오류 발생: {e}")
         # 벡터 검색 실패 시 키워드 검색으로 대체
         return search_articles_by_keyword(query)
-
-def search_articles_by_real_mcp(query: str):
-    """
-    진짜 MCP (Model Context Protocol)를 사용한 검색
-    Claude Desktop과 MCP 서버를 통해 DB에 직접 접근
-    """
-    try:
-        print(f"🤖 진짜 MCP 검색 시작: '{query}'")
-        
-        # 진짜 MCP 클라이언트 import
-        from real_mcp_client import search_articles_by_mcp_sync
-        
-        # MCP 프로토콜을 통한 검색 실행
-        results = search_articles_by_mcp_sync(query)
-        
-        print(f"✅ 진짜 MCP 검색 완료: {len(results)}개 결과")
-        return results
-        
-    except ImportError as e:
-        print(f"⚠️ 진짜 MCP 클라이언트 로드 실패: {e}")
-        # MCP 실패 시 벡터 검색으로 대체
-        return search_articles_by_vector(query)
-        
-    except Exception as e:
-        print(f"⚠️ 진짜 MCP 검색 중 예외 발생: {e}")
-        # MCP 검색 실패 시 벡터 검색으로 대체
-        return search_articles_by_vector(query)
 
 if __name__ == "__main__":
     search = input("검색할 키워드를 입력하세요: ")

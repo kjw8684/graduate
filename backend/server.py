@@ -67,6 +67,7 @@ app.add_middleware(
 class SearchRequest(BaseModel):
     keyword: str
     summary_type: int = 3  # 기본값: 3줄 요약
+    original_last_login: str = None  # 즐겨찾기에서 전달받은 원본 로그인 시간 (선택적)
 
 class SummaryPreferenceRequest(BaseModel):
     summary_type: int
@@ -295,15 +296,15 @@ def get_personalized_news(current_user=Depends(get_current_user)):
 
     try:
         from datetime import datetime
-        
+
         user_email = current_user['email']
         print(f"🔍 사용자: {user_email}")
-        
+
         # 사용자 정보 조회
         user = users_collection.find_one({"email": user_email})
         if not user:
             raise HTTPException(status_code=404, detail="사용자를 찾을 수 없습니다.")
-        
+
         last_login = user.get("last_login")
         print(f"🔍 사용자: {user_email}, 마지막 로그인: {last_login}")
 
@@ -424,14 +425,17 @@ def search_articles(request: SearchRequest, current_user=Depends(get_current_use
         # 즐겨찾기 클릭 시 original_last_login 사용, 그렇지 않으면 현재 last_login 사용
         last_login = None
         if current_user:
-            if request.original_last_login:
-                # 즐겨찾기 클릭 시 원본 로그인 시간 사용
-                try:
+            try:
+                if hasattr(request, 'original_last_login') and request.original_last_login:
+                    # 즐겨찾기 클릭 시 원본 로그인 시간 사용
                     from datetime import datetime
                     last_login = datetime.fromisoformat(request.original_last_login.replace('Z', '+00:00'))
-                except:
+                    print(f"🕐 원본 로그인 시간 사용: {last_login}")
+                else:
                     last_login = current_user.get("last_login")
-            else:
+                    print(f"🕐 현재 로그인 시간 사용: {last_login}")
+            except Exception as login_time_error:
+                print(f"⚠️ 로그인 시간 처리 오류: {login_time_error}")
                 last_login = current_user.get("last_login")
 
         for i, article in enumerate(results):
@@ -482,32 +486,32 @@ def search_articles(request: SearchRequest, current_user=Depends(get_current_use
         if current_user:
             last_viewed_index = get_last_viewed_index(current_user["email"], decoded_keyword)
 
-        return {
+        # 응답 데이터 안전하게 생성
+        response_data = {
             "articles": articles,
             "last_viewed_index": last_viewed_index,
             "first_new_article_index": first_old_article_index,  # 구분선이 들어갈 위치
-            "last_login": last_login.isoformat() if last_login else None
         }
+
+        # last_login을 안전하게 변환
+        try:
+            if last_login:
+                response_data["last_login"] = last_login.isoformat()
+            else:
+                response_data["last_login"] = None
+        except Exception as date_error:
+            print(f"⚠️ last_login 변환 오류: {date_error}")
+            response_data["last_login"] = None
+
+        print(f"✅ 검색 API 응답 완료: {len(articles)}개 기사")
+        return response_data
+
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"데이터 검색 중 오류 발생: {e}")
+        import traceback
+        print(f"❌ 검색 API 오류: {e}")
+        print(f"❌ 트레이스백: {traceback.format_exc()}")
+        raise HTTPException(status_code=500, detail=f"데이터 검색 중 오류 발생: {str(e)}")
 
-
-
-
-@app.post("/test/set-login-date")
-def set_test_login_date():
-    """테스트용: test@example.com의 마지막 로그인을 2025년 10월 17일 00시로 설정"""
-    from datetime import datetime
-
-    # 2025년 10월 17일 00시 UTC
-    target_date = datetime(2025, 10, 17, 0, 0, 0)
-
-    success = set_last_login_to_date("test@example.com", target_date)
-
-    if success:
-        return {"message": f"test@example.com의 마지막 로그인이 {target_date}로 설정되었습니다."}
-    else:
-        raise HTTPException(status_code=500, detail="마지막 로그인 시간 설정 실패")
 
 @app.get("/test/db-status")
 def check_db_status():
@@ -541,46 +545,42 @@ def root():
     """기본 엔드포인트"""
     return {"message": "FastAPI 서버가 실행 중입니다."}
 
-# 1시간마다 뉴스 데이터를 가져오는 백그라운드 함수
-# ================================
-# 자동 뉴스 수집 (1시간마다)
-# ================================
-# 
-# 1시간마다 자동으로 뉴스를 수집하려면 다음 코드의 주석을 해제하세요:
-#
-# import schedule
+# # 1시간마다 뉴스 데이터를 가져오는 백그라운드 함수
+# # ================================
+# # 자동 뉴스 수집 (1시간마다)
+# # ================================
+# #
+# # 1시간마다 자동으로 뉴스를 수집하려면 다음 코드의 주석을 해제하세요:
+# #
+# import threading
+# import time
 # from data import process_rss_feed
-#
-# def collect_news():
-#     """RSS 피드에서 뉴스 수집"""
-#     try:
-#         print("📰 자동 뉴스 수집 시작...")
+
+# def periodic_data_fetch(interval=3600):
+#     """주기적으로 RSS 데이터를 가져와 MongoDB에 저장"""
+#     while True:
+#         print("RSS 데이터를 가져오는 중...")
 #         rss_urls = [
 #             "https://www.yna.co.kr/rss/news.xml",  # 연합뉴스TV
 #         ]
-#         for url in rss_urls:
-#             process_rss_feed(url)
-#         print("✅ 자동 뉴스 수집 완료")
-#     except Exception as e:
-#         print(f"❌ 뉴스 수집 오류: {e}")
-#
-# def start_scheduler():
-#     """백그라운드에서 1시간마다 뉴스 수집"""
-#     schedule.every().hour.do(collect_news)
-#     while True:
-#         schedule.run_pending()
-#         time.sleep(60)
-#
+#         for rss_url in rss_urls:
+#             process_rss_feed(rss_url)
+#         print("RSS 데이터 저장 완료.")
+#         time.sleep(interval)
+
+
+# #
 # # 백그라운드 스케줄러 시작 (주석 해제 시)
-# # scheduler_thread = threading.Thread(target=start_scheduler, daemon=True)
-# # scheduler_thread.start()
+# thread = threading.Thread(target=periodic_data_fetch, args=(3600,), daemon=True)
+# thread.start()
+
 
 if __name__ == "__main__":
     import uvicorn
-    
+
     print("🚀 Smart News API 서버를 시작합니다...")
     print("� API 문서: http://localhost:8000/docs")
     print("💡 자동 뉴스 수집을 원하면 상단 주석을 참고하세요.")
-    
+
     # 서버 시작
     uvicorn.run("server:app", host="0.0.0.0", port=8000, reload=True)
