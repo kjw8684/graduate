@@ -111,9 +111,12 @@ export default function Login() {
             회원가입
           </button>
           {" 또는 "}
-          <a href="#" className="hover:underline">
+          <button
+            onClick={() => navigate("/forgot-password")}
+            className="text-blue-500 hover:underline"
+          >
             비밀번호 찾기
-          </a>
+          </button>
         </div>
       </div>
     </div>

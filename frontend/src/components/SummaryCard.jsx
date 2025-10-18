@@ -38,12 +38,34 @@ export default function SummaryCard({ title, summary, link, published, index, on
     try {
       const date = new Date(dateString);
       const now = new Date();
-      const diffTime = Math.abs(now - date);
-      const diffDays = Math.ceil(diffTime / (1000 * 60 * 60 * 24));
       
-      if (diffDays === 1) return "어제";
-      if (diffDays < 7) return `${diffDays}일 전`;
-      if (diffDays < 30) return `${Math.floor(diffDays / 7)}주 전`;
+      // 오늘 00:00:00과 어제 00:00:00 기준으로 비교
+      const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+      const yesterday = new Date(today);
+      yesterday.setDate(yesterday.getDate() - 1);
+      
+      // 기사 날짜를 00:00:00 기준으로 맞춤
+      const articleDate = new Date(date.getFullYear(), date.getMonth(), date.getDate());
+      
+      if (articleDate.getTime() === today.getTime()) {
+        return "오늘";
+      }
+      
+      if (articleDate.getTime() === yesterday.getTime()) {
+        return "어제";
+      }
+      
+      // 7일 이내
+      const diffTime = today.getTime() - articleDate.getTime();
+      const diffDays = Math.floor(diffTime / (1000 * 60 * 60 * 24));
+      
+      if (diffDays > 0 && diffDays < 7) {
+        return `${diffDays}일 전`;
+      }
+      
+      if (diffDays >= 7 && diffDays < 30) {
+        return `${Math.floor(diffDays / 7)}주 전`;
+      }
       
       return date.toLocaleDateString('ko-KR', {
         year: 'numeric',
@@ -99,7 +121,7 @@ export default function SummaryCard({ title, summary, link, published, index, on
       <div className="ml-12 mb-6">
         <div className={`bg-white rounded-lg shadow-sm hover:shadow-md transition-all duration-200 border ${isInView ? 'border-blue-200 shadow-lg' : 'border-gray-100'}`}>
           {/* 헤더 */}
-          <div className="p-4 border-b border-gray-50">
+          <div className="pt-8 px-4 pb-4 border-b border-gray-50">
             <div className="flex justify-between items-start gap-4">
               <h3 className="text-lg font-semibold text-gray-800 leading-tight hover:text-blue-600 transition-colors">
                 {title}
