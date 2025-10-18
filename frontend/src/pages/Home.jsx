@@ -893,24 +893,21 @@ export default function Home() {
       console.log("- savedLastLogin:", savedLastLogin);
       console.log("- first_new_article_index:", data.first_new_article_index);
       
-      // DOM 렌더링 완료 후 스크롤 (충분한 지연시간)
+      // 스크롤 처리 (오직 구분선이 있을 때만)
       setTimeout(() => {
-        console.log("🎯 DOM 렌더링 완료 후 스크롤 시작");
+        console.log("🎯 DOM 렌더링 완료 후 스크롤 확인");
         console.log("- cardRefs.current 길이:", cardRefs.current.length);
         console.log("- results 길이:", newResult.length);
         
         if (data.first_new_article_index !== undefined && data.first_new_article_index > 0) {
-          // 구분선이 있으면 구분선으로 스크롤
+          // 구분선이 있으면 구분선으로 스크롤 (새 뉴스와 이전 뉴스 구분)
           console.log(`🎯 구분선 위치로 스크롤: ${data.first_new_article_index}`);
           scrollToDivider(data.first_new_article_index);
-        } else if (savedLastLogin) {
-          // 즐겨찾기 검색이지만 구분선이 없으면 가장 오래된 뉴스로 스크롤
-          console.log("🎯 즐겨찾기 검색 - 구분선 없음. 가장 오래된 뉴스로 스크롤");
-          scrollToOldestSearchResult();
         } else {
-          console.log("📰 일반 검색 - 모든 기사가 새 기사");
+          // 즐겨찾기 검색이나 일반 검색에서는 자동 스크롤하지 않음
+          console.log("📰 검색 완료 - 자동 스크롤 없음");
         }
-      }, 1000); // 1초로 지연시간 증가
+      }, 1000);
 
       // 즐겨찾기 및 개인화된 뉴스 새로고침은 하지 않음 (수동으로 추가할 수 있도록)
       setShowPersonalized(false); // 검색 후에는 검색 결과 보기
