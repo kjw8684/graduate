@@ -26,6 +26,7 @@ export default function Home() {
   const [lastLogin, setLastLogin] = useState(null);
   const [savedLastLogin, setSavedLastLogin] = useState(null);
   const [isInitialLoading, setIsInitialLoading] = useState(true);
+  const [isFromFavoriteSearch, setIsFromFavoriteSearch] = useState(false); // 즐겨찾기 검색 여부
   
   // 중복 API 호출 방지
   const [isLoadingPersonalizedNews, setIsLoadingPersonalizedNews] = useState(false);
@@ -557,6 +558,7 @@ export default function Home() {
     }
 
     isLoadingPersonalizedNewsRef.current = true; // 강력한 중복 호출 방지
+    setIsFromFavoriteSearch(false); // 개인화 뉴스는 즐겨찾기 검색이 아님
     setIsLoadingPersonalizedNews(true); // UI 상태도 업데이트
     console.log(`✅ [${callId}] 로딩 시작 - ref 설정됨`);
 
@@ -828,7 +830,7 @@ export default function Home() {
     }
   };
 
-  const handleSearch = async (keyword) => {
+  const handleSearch = async (keyword, isFromFavorite = false) => {
     // 초기 로딩 중이거나 이미 로딩 중이면 검색 비활성화
     if (isInitialLoading || isLoading) {
       console.log("로딩 중이므로 검색이 비활성화됩니다.");
@@ -838,6 +840,7 @@ export default function Home() {
     setIsLoading(true);
     setCurrentKeyword(keyword);
     setLastSearchKeyword(keyword); // 마지막 검색 키워드 저장
+    setIsFromFavoriteSearch(isFromFavorite); // 즐겨찾기 검색 여부 저장
     
     // 로컬 스토리지에도 저장 (페이지 새로고침 시에도 유지)
     localStorage.setItem("lastSearchKeyword", keyword);
@@ -845,16 +848,20 @@ export default function Home() {
     const encodedKeyword = encodeURIComponent(keyword);
 
     try {
-      // 즐겨찾기 클릭 시 저장된 로그인 시간 사용
+      // 즐겨찾기 클릭 시에만 저장된 로그인 시간 사용
       const requestBody = {
         keyword: encodedKeyword,
         summary_type: summaryType
       };
       
-      // 저장된 로그인 시간이 있으면 벡터 검색에 전달 (즐겨찾기 클릭 시)
-      if (savedLastLogin) {
+      // 즐겨찾기 클릭 시에만 저장된 로그인 시간을 전달
+      if (isFromFavorite && savedLastLogin) {
         requestBody.original_last_login = savedLastLogin;
         console.log("즐겨찾기 검색 - 저장된 로그인 시간 사용:", savedLastLogin);
+      } else if (isFromFavorite) {
+        console.log("즐겨찾기 검색이지만 저장된 로그인 시간이 없음");
+      } else {
+        console.log("일반 검색 - 로그인 시간 사용하지 않음");
       }
 
       const response = await fetch(`http://127.0.0.1:8000/search`, {
@@ -888,26 +895,30 @@ export default function Home() {
       // 카드 참조 배열 초기화
       cardRefs.current = [];
 
-      // 즐겨찾기 검색 후 스크롤 처리
-      console.log("🎯 스크롤 처리 시작");
+      // 즐겨찾기 클릭 시에만 스크롤 처리
+      console.log("🎯 스크롤 처리 확인");
+      console.log("- isFromFavorite:", isFromFavorite);
       console.log("- savedLastLogin:", savedLastLogin);
       console.log("- first_new_article_index:", data.first_new_article_index);
       
-      // 스크롤 처리 (오직 구분선이 있을 때만)
-      setTimeout(() => {
-        console.log("🎯 DOM 렌더링 완료 후 스크롤 확인");
-        console.log("- cardRefs.current 길이:", cardRefs.current.length);
-        console.log("- results 길이:", newResult.length);
-        
-        if (data.first_new_article_index !== undefined && data.first_new_article_index > 0) {
-          // 구분선이 있으면 구분선으로 스크롤 (새 뉴스와 이전 뉴스 구분)
-          console.log(`🎯 구분선 위치로 스크롤: ${data.first_new_article_index}`);
-          scrollToDivider(data.first_new_article_index);
-        } else {
-          // 즐겨찾기 검색이나 일반 검색에서는 자동 스크롤하지 않음
-          console.log("📰 검색 완료 - 자동 스크롤 없음");
-        }
-      }, 1000);
+      // 즐겨찾기 클릭 시에만 분기선 스크롤 처리
+      if (isFromFavorite) {
+        setTimeout(() => {
+          console.log("🎯 DOM 렌더링 완료 후 즐겨찾기 스크롤 확인");
+          console.log("- cardRefs.current 길이:", cardRefs.current.length);
+          console.log("- results 길이:", newResult.length);
+          
+          if (data.first_new_article_index !== undefined && data.first_new_article_index > 0) {
+            // 즐겨찾기 클릭 시에만 구분선으로 스크롤
+            console.log(`🎯 즐겨찾기 - 구분선 위치로 스크롤: ${data.first_new_article_index}`);
+            scrollToDivider(data.first_new_article_index);
+          } else {
+            console.log("📰 즐겨찾기 검색 - 구분선 없음, 자동 스크롤 없음");
+          }
+        }, 1000);
+      } else {
+        console.log("📰 일반 검색 - 자동 스크롤 없음");
+      }
 
       // 즐겨찾기 및 개인화된 뉴스 새로고침은 하지 않음 (수동으로 추가할 수 있도록)
       setShowPersonalized(false); // 검색 후에는 검색 결과 보기
@@ -984,7 +995,7 @@ export default function Home() {
                 className="flex-1 truncate"
                 onClick={() => {
                   if (!isInitialLoading && !isLoading) {
-                    handleSearch(favorite.keyword);
+                    handleSearch(favorite.keyword, true); // 즐겨찾기 클릭임을 표시
                   }
                 }}
               >
@@ -1161,8 +1172,8 @@ export default function Home() {
             <div className="relative">
               {results.map((res, idx) => (
                 <React.Fragment key={idx}>
-                  {/* 이전 기사 구분선 (첫 번째 이전 기사 앞에 표시) */}
-                  {idx === firstNewArticleIndex && firstNewArticleIndex > 0 && (
+                  {/* 즐겨찾기 검색일 때만 이전 기사 구분선 표시 */}
+                  {idx === firstNewArticleIndex && firstNewArticleIndex > 0 && isFromFavoriteSearch && (
                     <div ref={el => cardRefs.current[idx - 0.5] = el}>
                       <NewArticlesDivider lastLogin={lastLogin} />
                     </div>
