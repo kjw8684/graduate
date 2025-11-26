@@ -107,14 +107,15 @@ def save_favorite(user_email: str, keyword: str, results_count: int, last_viewed
         })
 
         if existing_favorite:
-            # 기존 즐겨찾기 업데이트
+            # 기존 즐겨찾기 업데이트 (created_at도 갱신)
             favorites_collection.update_one(
                 {"_id": existing_favorite["_id"]},
                 {
                     "$set": {
                         "results_count": results_count,
                         "last_viewed_index": last_viewed_index,
-                        "last_searched": datetime.utcnow()
+                        "last_searched": datetime.utcnow(),
+                        "created_at": datetime.utcnow()
                     }
                 }
             )
@@ -273,7 +274,7 @@ def send_temporary_password_email(email: str, temp_password: str) -> bool:
         print(f"로그인 후 반드시 비밀번호를 변경해주세요.")
         print(f"감사합니다.")
         print(f"========================")
-        
+
         # 실제 이메일 전송이 성공했다고 가정
         return True
     except Exception as e:
@@ -287,11 +288,11 @@ def reset_password_with_temporary(email: str) -> tuple[bool, str]:
         user = user_collection.find_one({"email": email})
         if not user:
             return False, "등록되지 않은 이메일입니다."
-        
+
         # 임시 비밀번호 생성
         temp_password = generate_temporary_password()
         hashed_temp_password = hash_password(temp_password)
-        
+
         # 데이터베이스에 임시 비밀번호 저장
         result = user_collection.update_one(
             {"email": email},
@@ -302,7 +303,7 @@ def reset_password_with_temporary(email: str) -> tuple[bool, str]:
                 }
             }
         )
-        
+
         if result.modified_count > 0:
             # 이메일 전송
             if send_temporary_password_email(email, temp_password):
@@ -311,7 +312,7 @@ def reset_password_with_temporary(email: str) -> tuple[bool, str]:
                 return False, "임시 비밀번호 생성은 완료되었으나 이메일 전송에 실패했습니다."
         else:
             return False, "비밀번호 재설정에 실패했습니다."
-            
+
     except Exception as e:
         print(f"비밀번호 재설정 오류: {e}")
         return False, "비밀번호 재설정 중 오류가 발생했습니다."
@@ -323,14 +324,14 @@ def change_password(email: str, current_password: str, new_password: str) -> tup
         user = user_collection.find_one({"email": email})
         if not user:
             return False, "사용자를 찾을 수 없습니다."
-        
+
         # 현재 비밀번호 확인
         if not verify_password(current_password, user["password"]):
             return False, "현재 비밀번호가 올바르지 않습니다."
-        
+
         # 새 비밀번호 해시화
         hashed_new_password = hash_password(new_password)
-        
+
         # 데이터베이스에 새 비밀번호 저장
         result = user_collection.update_one(
             {"email": email},
@@ -341,12 +342,12 @@ def change_password(email: str, current_password: str, new_password: str) -> tup
                 }
             }
         )
-        
+
         if result.modified_count > 0:
             return True, "비밀번호가 성공적으로 변경되었습니다."
         else:
             return False, "비밀번호 변경에 실패했습니다."
-            
+
     except Exception as e:
         print(f"비밀번호 변경 오류: {e}")
         return False, "비밀번호 변경 중 오류가 발생했습니다."

@@ -52,7 +52,7 @@ def search_articles_by_keyword(keyword):
         print(f"⚠️ 데이터 검색 중 예외 발생: {e}")
         return []
 
-def search_articles_by_vector(query, similarity_threshold=0.3, after_date=None):
+def search_articles_by_vector(query, similarity_threshold=0.35, after_date=None):
     """
     벡터 기반 의미 검색 - 특정 유사도 이상의 모든 기사 반환
     after_date가 제공되면 해당 날짜 이후의 기사들만 검색

@@ -5,29 +5,96 @@ Smart News Project - Backend Server
 - 사용자 인증 (회원가입, 로그인, 비밀번호 관리)
 - 뉴스 개인화 (즐겨찾기 기반)
 - 벡터 검색을 통한 유사 뉴스 추천
-- 1시간마다 자동 뉴스 수집
 """
 
 import os
+from datetime import datetime, timezone
+from typing import Optional
 from urllib.parse import unquote
-from pydantic import BaseModel
-from fastapi import FastAPI, HTTPException, Depends, Header
+from dotenv import load_dotenv
+from fastapi import FastAPI, HTTPException, Depends, Header, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.security import HTTPBearer
+from pydantic import BaseModel
 from pymongo import MongoClient
-from dotenv import load_dotenv
-from pull_data import search_articles_by_vector
+
+# auth.py에서 인증 관련 함수들 import
 from auth import (
-    create_user, authenticate_user, create_access_token, verify_token,
-    save_favorite, get_favorites, delete_favorite, get_user_by_email,
-    update_last_viewed_index, get_last_viewed_index, update_last_login,
+    authenticate_user, create_user, get_user_by_email,
+    create_access_token, verify_token, update_last_login,
+    get_favorites, save_favorite, delete_favorite,
     update_user_summary_preference, get_user_summary_preference,
-    reset_password_with_temporary, change_password, set_last_login_to_date
+    reset_password_with_temporary, change_password,
+    get_last_viewed_index, update_last_viewed_index
 )
-from typing import Optional
+
+# pull_data.py에서 검색 관련 함수 import
+from pull_data import search_articles_by_vector
 
 # 환경 변수 로드
 load_dotenv()
+
+# 즐겨찾기 매핑 헬퍼 함수
+def map_favorites_to_articles(user_email, articles, last_login=None):
+    """기사 목록에 즐겨찾기 정보를 매핑하고 새 기사 인덱스 반환"""
+    if not user_email:
+        print("[map_favorites_to_articles] user_email이 None입니다. 빈 배열 반환.")
+        return [], -1
+    if not articles:
+        print("[map_favorites_to_articles] articles가 None 또는 빈 배열입니다. 빈 배열 반환.")
+        return [], -1
+    try:
+        favorites = list(favorites_collection.find({"user_email": user_email}))
+        favorite_keywords = [fav["keyword"] for fav in favorites]
+        print(f"[map_favorites_to_articles] last_login 기준: {last_login}")
+        print(f"[map_favorites_to_articles] 즐겨찾기 개수: {len(favorites)}")
+        new_keywords = set()
+        if last_login:
+            for fav in favorites:
+                print(f"[map_favorites_to_articles] 즐겨찾기 {fav['keyword']} created_at: {fav.get('created_at')}")
+                if fav.get("created_at") and fav["created_at"] > last_login:
+                    new_keywords.add(fav["keyword"])
+        print(f"[map_favorites_to_articles] new_keywords: {new_keywords}")
+        
+        # link 기준으로 중복 제거
+        unique_articles = {}
+        for article in articles:
+            link = article.get('link', None)
+            if link and link not in unique_articles:
+                unique_articles[link] = article
+        
+        mapped = []
+        first_new_article_index = -1
+        for idx, article in enumerate(unique_articles.values()):
+            matched = []
+            if "matched_keyword" in article:
+                if isinstance(article["matched_keyword"], list):
+                    matched.extend(article["matched_keyword"])
+                else:
+                    matched.append(article["matched_keyword"])
+            for kw in favorite_keywords:
+                if kw in article.get("title", "") or kw in article.get("summary", ""):
+                    if kw not in matched:
+                        matched.append(kw)
+            
+            # 최대 3개까지만 포함
+            matched_limited = matched[:3]
+            is_new = any(kw in new_keywords for kw in matched_limited)
+            print(f"[map_favorites_to_articles] 기사: {article.get('title', '')[:30]}... matched: {matched_limited}, is_new: {is_new}")
+            
+            if first_new_article_index == -1 and is_new:
+                first_new_article_index = idx
+            
+            mapped.append({
+                **article,
+                "favorites": matched_limited,
+                "is_new_favorite": is_new
+            })
+        
+        return mapped, first_new_article_index
+    except Exception as e:
+        print(f"[map_favorites_to_articles] 예외 발생: {e}")
+        return [], -1
 
 # MongoDB 연결 설정
 MONGO_URI = os.getenv("MONGO_URI", "mongodb://localhost:27017/")
@@ -121,20 +188,20 @@ def login_user(user_data: UserLogin):
     try:
         user = authenticate_user(user_data.email, user_data.password)
         if user:
-            # 새 로그인 시 세션 리셋
             user_email = user["email"]
-            if user_email in login_time_updated_sessions:
-                login_time_updated_sessions.remove(user_email)
-                print(f"🔄 기존 세션 리셋: {user_email}")
-
-            token = create_access_token(data={"sub": user["email"]})
+            previous_login = user.get("last_login")
+            print(f"[로그인] 이전 로그인 시간: {previous_login}")
+            now = datetime.utcnow()
+            update_last_login(user_email)
+            print(f"[로그인] 새로운 로그인 시간 저장: {now}")
+            token = create_access_token(data={"sub": user_email})
             return {
                 "access_token": token,
                 "token_type": "bearer",
                 "user": {
-                    "email": user["email"],
-                    "name": user["name"],
-                    "last_login": user.get("last_login"),
+                    "email": user_email,
+                    "name": user.get("name"),
+                    "last_login": previous_login,
                     "preferred_summary_type": user.get("preferred_summary_type", 3)
                 }
             }
@@ -185,18 +252,65 @@ def change_user_password(request: ChangePasswordRequest, current_user=Depends(ge
         raise HTTPException(status_code=500, detail=f"비밀번호 변경 중 오류 발생: {e}")
 
 @app.get("/user/favorites")
-def get_user_favorites(current_user=Depends(get_current_user)):
+def get_user_favorites(original_last_login: Optional[str] = None, current_user=Depends(get_current_user)):
     """사용자 즐겨찾기 조회"""
     if not current_user:
         raise HTTPException(status_code=401, detail="로그인이 필요합니다.")
 
     try:
         favorites = get_favorites(current_user["email"])
-        # MongoDB ObjectId를 문자열로 변환
+        user = users_collection.find_one({"email": current_user["email"]})
+        last_login = user.get("last_login") if user else None
+        
+        # original_last_login이 제공되면 사용, 없으면 현재 last_login 사용
+        if original_last_login:
+            print(f"🔍 즐겨찾기 NEW 판별 - 저장된 로그인 시간 사용: {original_last_login}")
+            last_login_dt = datetime.fromisoformat(original_last_login.replace('Z', '+00:00'))
+        else:
+            print(f"🔍 즐겨찾기 NEW 판별 - 현재 로그인 시간 사용")
+            # last_login을 datetime 객체로 변환
+            last_login_dt = None
+            if last_login:
+                if isinstance(last_login, str):
+                    try:
+                        last_login_dt = datetime.fromisoformat(last_login.replace('Z', '+00:00'))
+                    except:
+                        last_login_dt = datetime.fromisoformat(last_login)
+                else:
+                    last_login_dt = last_login
+        
+        print(f"🔍 즐겨찾기 조회 - 사용자: {current_user['email']}, last_login: {last_login_dt}")
+        
         for item in favorites:
             item["_id"] = str(item["_id"])
+            keyword = item.get("keyword")
+            
+            # new 여부 계산: 해당 키워드로 마지막 로그인 이후 새 뉴스가 있는지 확인
+            item["is_new"] = False
+            
+            if last_login_dt and keyword:
+                try:
+                    print(f"  🔍 '{keyword}' 검색 중... (after_date={last_login_dt})")
+                    # 해당 키워드로 마지막 로그인 이후 기사가 있는지 검색
+                    results = search_articles_by_vector(keyword, similarity_threshold=0.3, after_date=last_login_dt)
+                    
+                    print(f"  📊 '{keyword}' 검색 결과: {len(results) if results else 0}개")
+                    if results and len(results) > 0:
+                        item["is_new"] = True
+                        print(f"  ✅ '{keyword}': NEW (새 뉴스 {len(results)}개)")
+                    else:
+                        print(f"  - '{keyword}': 새 뉴스 없음")
+                except Exception as search_error:
+                    import traceback
+                    print(f"  ⚠️ '{keyword}' 검색 오류: {search_error}")
+                    print(f"  ⚠️ 트레이스백: {traceback.format_exc()}")
+                    # 검색 실패 시에는 기존 로직 사용 (created_at 비교)
+                    if item.get("created_at") and item["created_at"] > last_login:
+                        item["is_new"] = True
+        
         return {"favorites": favorites}
     except Exception as e:
+        print(f"❌ 즐겨찾기 조회 오류: {e}")
         raise HTTPException(status_code=500, detail=f"즐겨찾기 조회 중 오류 발생: {e}")
 
 class AddFavoriteRequest(BaseModel):
@@ -289,94 +403,119 @@ def get_login_time(current_user=Depends(get_current_user)):
         raise HTTPException(status_code=500, detail=f"로그인 시간 조회 중 오류 발생: {e}")
 
 @app.get("/user/personalized-news")
-def get_personalized_news(current_user=Depends(get_current_user)):
+def get_personalized_news(request: Request, current_user=Depends(get_current_user), summary_type: int = 3):
     """사용자 맞춤 뉴스 조회 (로그인 시간 기반, 첫 번째 호출에서만 로그인 시간 업데이트)"""
     if not current_user:
         raise HTTPException(status_code=401, detail="로그인이 필요합니다.")
 
-    try:
-        from datetime import datetime
 
-        user_email = current_user['email']
-        print(f"🔍 사용자: {user_email}")
+    from datetime import datetime
 
-        # 사용자 정보 조회
-        user = users_collection.find_one({"email": user_email})
-        if not user:
-            raise HTTPException(status_code=404, detail="사용자를 찾을 수 없습니다.")
+    user_email = current_user['email']
+    print(f"🔍 사용자: {user_email}")
 
+    # 사용자 정보 조회
+    user = users_collection.find_one({"email": user_email})
+    if not user:
+        raise HTTPException(status_code=404, detail="사용자를 찾을 수 없습니다.")
+
+    # 쿼리 파라미터로 전달된 prev_login 값 우선 사용
+    prev_login = request.query_params.get('prev_login')
+    if prev_login:
+        try:
+            last_login = datetime.fromisoformat(prev_login)
+            print(f"🔍 쿼리 파라미터 prev_login 사용: {last_login}")
+        except Exception as e:
+            print(f"⚠️ prev_login 파싱 오류: {e}")
+            last_login = user.get("last_login")
+            print(f"🔍 DB last_login 사용: {last_login}")
+    else:
         last_login = user.get("last_login")
-        print(f"🔍 사용자: {user_email}, 마지막 로그인: {last_login}")
+        print(f"🔍 DB last_login 사용: {last_login}")
 
-        # 즐겨찾기 키워드 조회
-        favorites = list(favorites_collection.find({"user_email": user_email}))
-        if not favorites:
-            return {"articles": [], "message": "즐겨찾기를 추가하여 맞춤 뉴스를 받아보세요!"}
+    # 즐겨찾기 키워드 조회
+    favorites = list(favorites_collection.find({"user_email": user_email}))
+    if not favorites:
+        return {"articles": [], "message": "즐겨찾기를 추가하여 맞춤 뉴스를 받아보세요!"}
 
-        favorite_keywords = [fav["keyword"] for fav in favorites]
-        print(f"🔍 즐겨찾기 키워드: {favorite_keywords}")
+    favorite_keywords = [fav["keyword"] for fav in favorites]
+    print(f"🔍 즐겨찾기 키워드: {favorite_keywords}")
 
-        if not favorite_keywords:
-            return {"articles": [], "message": "즐겨찾기를 추가하여 맞춤 뉴스를 받아보세요!"}
+    if not favorite_keywords:
+        return {"articles": [], "message": "즐겨찾기를 추가하여 맞춤 뉴스를 받아보세요!"}
 
-        # 모든 즐겨찾기 키워드에서 유사도 기준 이상의 뉴스 수집
-        all_articles = []
-        seen_links = set()  # 중복 제거용
+    # 모든 즐겨찾기 키워드에서 유사도 기준 이상의 뉴스 수집
+    all_articles = []
+    seen_links = set()  # 중복 제거용
 
-        for keyword in favorite_keywords:
-            # 벡터 기반 검색 (마지막 로그인 이후 기사만, 유사도 0.3 이상)
-            if last_login:
-                results = search_articles_by_vector(keyword, similarity_threshold=0.3, after_date=last_login)
-            else:
-                # 첫 로그인인 경우 모든 기사에서 검색
-                results = search_articles_by_vector(keyword, similarity_threshold=0.3)
+    for keyword in favorite_keywords:
+        # 벡터 기반 검색 (마지막 로그인 이후 기사만, 유사도 0.3 이상)
+        if last_login:
+            results = search_articles_by_vector(keyword, similarity_threshold=0.3, after_date=last_login)
+        else:
+            # 첫 로그인인 경우 모든 기사에서 검색
+            results = search_articles_by_vector(keyword, similarity_threshold=0.3)
 
-            if results is None:
-                results = []
-            print(f"🔍 키워드 '{keyword}'로 벡터 검색된 결과: {len(results)}개")
+        if results is None:
+            results = []
+        print(f"🔍 키워드 '{keyword}'로 벡터 검색된 결과: {len(results)}개")
 
-            # 모든 검색 결과를 추가 (중복 제거)
-            for article in results:
-                if article:  # article이 None이 아닌지 확인
-                    link = article.get('link', '')
-                    if link and link not in seen_links:  # 중복되지 않은 기사만 추가
-                        article['matched_keyword'] = keyword
+        # 모든 검색 결과를 추가 (중복 제거, matched_keyword 리스트 관리)
+        for article in results:
+            if article:
+                link = article.get('link', '')
+                if link:
+                    existing = next((a for a in all_articles if a.get('link', '') == link), None)
+                    if existing:
+                        if 'matched_keyword' in existing:
+                            if isinstance(existing['matched_keyword'], list):
+                                if keyword not in existing['matched_keyword']:
+                                    existing['matched_keyword'].append(keyword)
+                            else:
+                                if existing['matched_keyword'] != keyword:
+                                    existing['matched_keyword'] = [existing['matched_keyword'], keyword]
+                        else:
+                            existing['matched_keyword'] = [keyword]
+                    else:
+                        article['matched_keyword'] = [keyword]
                         all_articles.append(article)
                         seen_links.add(link)
                         print(f"   - 유사도 {article.get('similarity_score', 0):.3f}: {article.get('title', 'N/A')[:50]}... 발행일: {article.get('published', 'N/A')}")
 
-        # 발행 시간 기준으로 정렬 (최신순)
-        all_articles.sort(key=lambda x: x.get('published', ''), reverse=True)
+    # 발행 시간 기준으로 정렬 (최신순)
+    all_articles.sort(key=lambda x: x.get('published', ''), reverse=True)
 
-        final_articles = all_articles
-        print(f"🔍 최종 반환: {len(final_articles)}개 기사 (중복 제거 완료)")
+    # summary_type에 맞는 summary 필드만 필터링
+    summary_field = f"summary{summary_type}" if summary_type != 1 else "summary"
+    filtered_articles = [a for a in all_articles if summary_field in a and a[summary_field]]
+    print(f"🔍 summary_type={summary_type}, summary_field={summary_field}, 필터링 후 {len(filtered_articles)}개 기사")
 
-        # 세션별 로그인 시간 업데이트 (한 번만, 기사가 있을 때만)
-        if user_email not in login_time_updated_sessions and final_articles:
-            print(f"🔄 [세션 {len(login_time_updated_sessions)}] 첫 번째 개인화 뉴스 로딩 - 로그인 시간 업데이트: {user_email}")
-            try:
-                login_time_updated_sessions.add(user_email)
-                update_last_login(user_email)
-                print(f"✅ [세션 {len(login_time_updated_sessions)}] 로그인 시간 업데이트 완료: {user_email}")
-            except Exception as update_error:
-                login_time_updated_sessions.discard(user_email)
-                print(f"⚠️ 로그인 시간 업데이트 실패: {update_error}")
-        elif user_email in login_time_updated_sessions:
-            print(f"🔄 [세션] 이미 업데이트된 사용자 - 로그인 시간 유지: {user_email}")
-        else:
-            print(f"🔄 [세션] 기사가 없어서 로그인 시간 업데이트 안함: {user_email} (기사: {len(final_articles)}개)")
+    final_articles = filtered_articles
+    print(f"🔍 최종 반환: {len(final_articles)}개 기사 (중복 제거 완료)")
 
-        return {
-            "articles": final_articles,  # 유사도 기준으로 필터링된 모든 기사
-            "last_login": last_login.isoformat() if last_login else None,
-            "favorites_count": len(favorite_keywords),
-            "total_found": len(final_articles)
-        }
+    # 세션별 로그인 시간 업데이트 (한 번만, 기사가 있을 때만)
+    if user_email not in login_time_updated_sessions and final_articles:
+        print(f"🔄 [세션 {len(login_time_updated_sessions)}] 첫 번째 개인화 뉴스 로딩 - 로그인 시간 업데이트: {user_email}")
+        try:
+            login_time_updated_sessions.add(user_email)
+            update_last_login(user_email)
+            print(f"✅ [세션 {len(login_time_updated_sessions)}] 로그인 시간 업데이트 완료: {user_email}")
+        except Exception as update_error:
+            login_time_updated_sessions.discard(user_email)
+            print(f"⚠️ 로그인 시간 업데이트 실패: {update_error}")
+    elif user_email in login_time_updated_sessions:
+        print(f"🔄 [세션] 이미 업데이트된 사용자 - 로그인 시간 유지: {user_email}")
+    else:
+        print(f"🔄 [세션] 기사가 없어서 로그인 시간 업데이트 안함: {user_email} (기사: {len(final_articles)}개)")
 
-    except Exception as e:
-        print(f"❌ 개인화 뉴스 조회 오류: {str(e)}")
-        raise HTTPException(status_code=500, detail=f"맞춤 뉴스 조회 중 오류 발생: {e}")
-
+    mapped_articles, first_new_article_index = map_favorites_to_articles(user_email, final_articles, last_login)
+    return {
+        "articles": mapped_articles,
+        "last_login": last_login.isoformat() if last_login else None,
+        "favorites_count": len(favorite_keywords),
+        "total_found": len(mapped_articles),
+        "first_new_article_index": first_new_article_index
+    }
 @app.get("/user/last-viewed/{keyword}")
 def get_last_viewed_position(keyword: str, current_user=Depends(get_current_user)):
     """특정 키워드에 대한 마지막으로 본 위치 조회"""
@@ -412,98 +551,121 @@ def update_viewed_position(request: dict, current_user=Depends(get_current_user)
 @app.post("/search")
 def search_articles(request: SearchRequest, current_user=Depends(get_current_user)):
     """키워드로 MongoDB에서 데이터를 검색 (벡터 검색만 사용)"""
+
     try:
         decoded_keyword = unquote(request.keyword)
-
-        # 벡터 검색만 사용 (전체 기사에서 검색)
         results = search_articles_by_vector(decoded_keyword)
-
         articles = []
-        first_old_article_index = -1  # 첫 번째 이전 기사의 인덱스 (구분선이 들어갈 위치)
+        first_old_article_index = -1
+        user_email = current_user["email"] if current_user else None
 
-        # 사용자의 마지막 로그인 시간 가져오기
-        # 즐겨찾기 클릭 시 original_last_login 사용, 그렇지 않으면 현재 last_login 사용
-        last_login = None
-        if current_user:
-            try:
-                if hasattr(request, 'original_last_login') and request.original_last_login:
-                    # 즐겨찾기 클릭 시 원본 로그인 시간 사용
-                    from datetime import datetime
-                    last_login = datetime.fromisoformat(request.original_last_login.replace('Z', '+00:00'))
-                    print(f"🕐 원본 로그인 시간 사용: {last_login}")
-                else:
-                    last_login = current_user.get("last_login")
-                    print(f"🕐 현재 로그인 시간 사용: {last_login}")
-            except Exception as login_time_error:
-                print(f"⚠️ 로그인 시간 처리 오류: {login_time_error}")
-                last_login = current_user.get("last_login")
-
+        all_articles = []
         for i, article in enumerate(results):
             if request.summary_type == 3:
                 summary = article.get("summary3")
             elif request.summary_type == 1:
                 summary = article.get("summary1")
-            else:  # 기본 요약
+            else:
                 summary = article.get("summary")
-
-            # 결과를 리스트에 추가
             article_data = {
                 "title": article.get("title"),
                 "link": article.get("link"),
                 "published": article.get("published"),
                 "summary": summary,
             }
-            articles.append(article_data)
+            all_articles.append({**article, **article_data})
 
-            # 첫 번째 이전 기사(로그인 이전) 찾기 - 여기에 구분선이 들어감
-            if last_login and first_old_article_index == -1:
-                published_str = article.get('published', '')
+        # 프론트에서 전달받은 original_last_login(최초 접속 시점)을 기준으로 new 판별만 사용
+        new_login_for_new = None
+        if hasattr(request, 'original_last_login') and request.original_last_login:
+            from datetime import datetime
+            new_login_for_new = datetime.fromisoformat(request.original_last_login.replace('Z', '+00:00'))
+            print(f"🔍 검색 API - 저장된 로그인 시간 사용: {new_login_for_new}")
+        
+        # 즐겨찾기 정보 매핑
+        final_articles, first_new_article_index = map_favorites_to_articles(user_email, all_articles, last_login=new_login_for_new)
+        
+        # 기사 발행 시간 기준으로 분리선 위치 재계산 (즐겨찾기 검색일 때만)
+        if new_login_for_new and len(final_articles) > 0:
+            from email.utils import parsedate_to_datetime
+            
+            print(f"🔍 기사 발행 시간 기준으로 분리선 위치 계산")
+            print(f"  - 로그인 시간: {new_login_for_new}")
+            first_new_article_index = -1
+            first_old_article_index = -1  # 첫 번째 오래된 기사의 인덱스
+            
+            for idx, article in enumerate(final_articles):
+                published_str = article.get("published")
                 if published_str:
                     try:
-                        from email.utils import parsedate_to_datetime
-                        from datetime import timezone
-
-                        published_date = parsedate_to_datetime(published_str)
-
-                        # last_login에 timezone 정보 추가 (UTC로 가정)
-                        if last_login.tzinfo is None:
-                            last_login_with_tz = last_login.replace(tzinfo=timezone.utc)
+                        # published가 datetime 객체인 경우와 문자열인 경우 모두 처리
+                        if isinstance(published_str, str):
+                            # RFC 2822 형식 (예: 'Sat, 18 Oct 2025 17:46:18 +0900') 파싱 시도
+                            try:
+                                published = parsedate_to_datetime(published_str)
+                            except:
+                                # ISO 형식 파싱 시도
+                                published = datetime.fromisoformat(published_str.replace('Z', '+00:00'))
                         else:
-                            last_login_with_tz = last_login
-
-                        # 둘 다 UTC로 변환하여 비교
-                        published_date_utc = published_date.astimezone(timezone.utc)
-                        last_login_utc = last_login_with_tz.astimezone(timezone.utc)
-
-                        # 이전 기사(로그인 이전)인 경우
-                        if published_date_utc <= last_login_utc:
-                            first_old_article_index = i
-                    except:
-                        pass  # 파싱 실패 시 무시
-
-        # 마지막으로 본 위치 조회 (즐겨찾기에 있는 경우에만)
+                            published = published_str
+                        
+                        # 발행 시간이 로그인 시간보다 이후면 새 기사
+                        # timezone-aware 비교를 위해 둘 다 UTC로 변환
+                        published_utc = published
+                        login_utc = new_login_for_new
+                        
+                        if published.tzinfo is None:
+                            # naive datetime을 UTC로 가정
+                            published_utc = published.replace(tzinfo=timezone.utc)
+                        
+                        if new_login_for_new.tzinfo is None:
+                            login_utc = new_login_for_new.replace(tzinfo=timezone.utc)
+                        
+                        print(f"    - 발행(UTC): {published_utc}, 로그인(UTC): {login_utc}")
+                        is_new = published_utc > login_utc
+                        print(f"    - 비교 결과: {published_utc} > {login_utc} = {is_new}")
+                        
+                        # 첫 번째 새 기사 인덱스 저장
+                        if is_new and first_new_article_index == -1:
+                            first_new_article_index = idx
+                            print(f"    ✅ 첫 번째 새 기사 발견! index={idx}")
+                        
+                        # 첫 번째 오래된 기사 인덱스 저장 (분리선 위치)
+                        if not is_new and first_old_article_index == -1:
+                            first_old_article_index = idx
+                            print(f"    🔴 첫 번째 오래된 기사 발견! index={idx} (분리선 위치)")
+                    except Exception as e:
+                        print(f"    ⚠️ 날짜 파싱 오류: {e}")
+                        continue
+            
+            # first_new_article_index 결정:
+            # - first_old_article_index가 있으면 그 값 사용 (새 기사와 오래된 기사의 경계)
+            # - first_old_article_index가 -1이면:
+            #   - first_new_article_index가 0이면: 모든 기사가 새 기사 → 0
+            #   - first_new_article_index가 -1이면: 모든 기사가 오래된 기사 → -1
+            if first_old_article_index != -1:
+                first_new_article_index = first_old_article_index
+                print(f"  ✅ 분리선 위치: index={first_old_article_index} (새 기사 {first_old_article_index}개)")
+            elif first_new_article_index == 0:
+                first_new_article_index = 0
+                print(f"  ℹ️ 모든 기사가 새 기사 - first_new_article_index: 0")
+            else:
+                first_new_article_index = -1
+                print(f"  ℹ️ 모든 기사가 오래된 기사 - first_new_article_index: -1")
+            
+            print(f"  - 최종 first_new_article_index: {first_new_article_index}")
+        
         last_viewed_index = 0
         if current_user:
             last_viewed_index = get_last_viewed_index(current_user["email"], decoded_keyword)
-
-        # 응답 데이터 안전하게 생성
+        
         response_data = {
-            "articles": articles,
+            "articles": final_articles,
             "last_viewed_index": last_viewed_index,
-            "first_new_article_index": first_old_article_index,  # 구분선이 들어갈 위치
+            "first_new_article_index": first_new_article_index,
+            "last_login": new_login_for_new.isoformat() if new_login_for_new else None
         }
-
-        # last_login을 안전하게 변환
-        try:
-            if last_login:
-                response_data["last_login"] = last_login.isoformat()
-            else:
-                response_data["last_login"] = None
-        except Exception as date_error:
-            print(f"⚠️ last_login 변환 오류: {date_error}")
-            response_data["last_login"] = None
-
-        print(f"✅ 검색 API 응답 완료: {len(articles)}개 기사")
+        print(f"✅ 검색 API 응답 완료: {len(final_articles)}개 기사, first_new_article_index={first_new_article_index}")
         return response_data
 
     except Exception as e:

@@ -11,7 +11,7 @@ export default function Login() {
   const handleLogin = async (e) => {
     e.preventDefault();
     setError("");
-    
+
     if (!email || !password) {
       setError("이메일과 비밀번호를 입력해주세요.");
       return;
@@ -38,9 +38,13 @@ export default function Login() {
         localStorage.setItem("access_token", data.access_token);
         localStorage.setItem("user", JSON.stringify(data.user));
         localStorage.setItem("isLoggedIn", "true");
-        
-        // 페이지를 강제로 새로고침하여 App 컴포넌트의 상태를 업데이트
-        window.location.href = "/home";
+        // 이전 로그인 시간 별도 저장
+        if (data.user && data.user.last_login) {
+          localStorage.setItem("last_login", data.user.last_login);
+        }
+        // 로그인 성공 시 메인(/ 또는 /home)으로 이동
+        // 페이지를 새로고침하여 App.jsx의 isLoggedIn 상태를 업데이트
+        window.location.href = "/";
       } else {
         setError(data.detail || "로그인에 실패했습니다.");
       }
